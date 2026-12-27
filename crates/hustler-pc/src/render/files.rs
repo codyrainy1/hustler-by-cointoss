@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 use larp_formats::texture::Layout;
 use windows::Win32::Graphics::Direct3D12::{ID3D12Device, ID3D12Resource};
 use windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
-use windows::Win32::System::Threading::GetCurrentProcess;
+use windows::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_ABOVE_NORMAL};
 
 use super::fast::Map;
 use super::files_card::{Card, Done, Job, Made, Tex, Upload, Worker};
@@ -1121,6 +1121,9 @@ impl Files {
 
     /// Sends textures to the card and shows them when they are there, until the process ends.
     pub(crate) fn work(&self) {
+        // The calling thread does little, but a frame may wait for it: it goes before the engine's spinning workers (which spin while
+        // they wait, and where there are more of them than processors, a thread of the same rank can stand aside for up to 90 ms).
+        let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
         let mut worker = Worker::default();
         loop {
             if worker.turn(&self.card, &mut |d| self.done(d)) {
@@ -1180,6 +1183,7 @@ impl Files {
 
     /// Lays loaded textures and those in the title's memory out, and looks after the latter, until the process ends.
     pub(crate) fn work_loads(&self) {
+        let _ = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) };
         loop {
             let load = {
                 let mut all = lock(&self.loads.0);

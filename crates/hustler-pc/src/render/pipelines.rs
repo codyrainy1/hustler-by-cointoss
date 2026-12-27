@@ -23,7 +23,7 @@
 //! What the driver's compiler made of a pipeline is kept on disk ([`super::compiled`]) and given back to it the next time.
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -324,6 +324,9 @@ struct Shared {
     all: Mutex<HashMap<Vec<u8>, Arc<Made>>>,
     /// By their bytes, with the plans over each.
     signatures: Mutex<HashMap<Vec<u8>, (ID3D12RootSignature, Vec<Arc<Plan>>)>>,
+    /// Memoized `(bytes, signature, plan)` by `([compute, mesh, vertex, pixel], form, quad, inputs)` so pre-compilation does not
+    /// re-serialize identical root signatures 100k+ times. (J-BOX, j-group9013850/J-BOX, GPL-3.0-or-later.)
+    sig_cache: RwLock<HashMap<([Option<u64>; 4], bool, bool), (Arc<Vec<u8>>, ID3D12RootSignature, Arc<Plan>)>>,
     queues: Mutex<Queues>,
     /// Something is in the queues, or it is over.
     work: Condvar,
@@ -378,6 +381,7 @@ impl Pipelines {
             formats: Formats::of(device),
             all: Mutex::default(),
             signatures: Mutex::default(),
+            sig_cache: RwLock::default(),
             queues: Mutex::default(),
             work: Condvar::new(),
             asked: AtomicU64::new(0),
@@ -642,9 +646,21 @@ impl Shared {
             Pixel::Of(p) => stages.push((p.stage, &p.bindings)),
             Pixel::MaskAlone => stages.push((Stage::Quad, &QUAD_MASK_BINDINGS)),
         }
-        let rootsig::Signature { bytes, plan } = rootsig::build(&stages, inputs).map_err(|e| format!("{programs}: {e}"))?;
-        let name = compiled::name(compiled::name(NAMELESS, &key(of, quad)), &bytes);
-        let (signature, plan) = self.signature(bytes, plan)?;
+        let sig_key = ([of.compute, of.mesh, of.vertex, of.pixel], quad, inputs);
+        let cached_sig = self.sig_cache.read().unwrap_or_else(PoisonError::into_inner).get(&sig_key).cloned();
+        let (sig_bytes, signature, plan) = if let Some(hit) = cached_sig {
+            hit
+        } else {
+            let rootsig::Signature { bytes, plan } = rootsig::build(&stages, inputs).map_err(|e| format!("{programs}: {e}"))?;
+            let (signature, plan) = self.signature(bytes.clone(), plan)?;
+            let bytes = Arc::new(bytes);
+            self.sig_cache
+                .write()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(sig_key, (bytes.clone(), signature.clone(), plan.clone()));
+            (bytes, signature, plan)
+        };
+        let name = compiled::name(compiled::name(NAMELESS, &key(of, quad)), &sig_bytes);
         let rectangles = if of.graphics.as_ref().is_some_and(|g| g.topology == TOPOLOGY_RECTANGLES) { Rectangles::GeometryStage } else { Rectangles::No };
         let lasting = stages.iter().all(|(_, b)| sampler_places::lasting(&b.static_samplers));
         if !lasting && !self.said.swap(true, Ordering::AcqRel) {

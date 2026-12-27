@@ -66,7 +66,7 @@ Whoever has it open just then is waited for, up to three seconds; if it cannot b
 Most options are fields of the engine's own settings, for which the console's version has no menu. They go into every block of settings the engine is
 about to make current, the first one included. Some are ours: `frame_rate` also sets how long a frame takes (`render/frames.rs`), `display_mode` the
 window, `texture_detail`, `first_person` (F7), the people and cars in the streets, the four effects of the screen that the engine has no setting
-for, `allow_tearing` (`render/screen.rs`), `weather_fix` and `rain_fix` (`engine/weather.rs`, `engine/rain.rs`), and the `dualsense` options (`crates/hustler-input`: haptics and their gain, the pad speaker and its
+for, `allow_tearing` (`render/screen.rs`), `weather_fix` and `rain_fix` (`engine/weather.rs`, `engine/rain.rs`), `hair_tile_shadows` (`engine/hair.rs`: hair with the sun behind it is shaded as it should be instead of glowing through; on by default, placed at startup), and the `dualsense` options (`crates/hustler-input`: haptics and their gain, the pad speaker and its
 gain, radio calls, PS5 fine shake, adaptive triggers, their strength and rumble, the adaptive speed limiter, the light bar, the touch pad gestures, and the touch pad map: one finger pans the map and two pinch it, on top of the map mouse in `mouselook.rs` and `menumouse.rs`).
 Upscalers, frame generation, reflex, ray reconstruction (`render/rr.rs` with `dlss/`: `ray_reconstruction` makes guides from the engine's
 surfaces and camera and gives them to DLSS Ray Reconstruction; with the title's reflection filters patched at startup), steady indirect light
@@ -95,8 +95,11 @@ given one change at a time: while a former one still waits, the next one does to
 
 | | |
 |---|---|
-| `threads` | eight recording threads instead of five |
+| `threads` | eight recording threads instead of five, above normal priority (Tequila) |
 | `jobs` | workers look a moment longer for the next job before they sleep (below) |
+| `futex`, `joinwake` | SysDependency workers sleep on a user-space word instead of a system event, woken only for the work there is (Tequila 0.7.2 via LarpSandwich Native; `LARP_JOB_FUTEX=0` off); J-BOX's idle-before-poll patch is placed first (`LARP_JOB_WORKERS=0` off) |
+| `spins`, `hotspots` | spin locks and the job queue give way instead of hammering each other, and three engine hot spots do the same work in fewer cycles (a locked add for 44 reference counts, a faster scan of a 2,248-place table, a shift for a division by 4) - Tequila 0.7.2 via LarpSandwich Native; each has its own `LARP_*` switch in the source |
+| `hair` | the hair shadow fix (`hair_tile_shadows`, `LARP_HAIR_TILE_SHADOWS=0` changes the startup default) |
 | `ranges`, `tables` | two races between recording threads that a PC's speed brings out |
 | `textures` | streaming of textures names files and levels instead of memory |
 | `small` | the upscaler there is only on the console; a limit on how far the camera turns in a frame; how far reflected light reaches at the finest quality; the limit on how far apart the light's probes are, which the engine overwrote (after "ultra" every other quality was dark, dotted and slow); the dark edges when aiming |

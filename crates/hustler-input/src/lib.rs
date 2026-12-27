@@ -223,6 +223,12 @@ pub fn pads_now() -> pad::PadState {
     frame::pads_now()
 }
 
+/// The title is loading or showing its front end, outside the pause menu. (After Tequila 0.7.2, GPL-3.0-or-later.)
+pub fn on_loading_screen() -> bool {
+    // SAFETY: the host owns the verified image until the program exits.
+    HOST.get().is_some_and(|host| unsafe { mouselook::loading(host.image.base()) })
+}
+
 /// How long ago the player last did something in the game's window with a pad, a key or the mouse, in a panel of ours too; `None`: nothing yet. What a script of inputs or a scene presses is nobody's hand.
 pub fn untouched_for() -> Option<std::time::Duration> {
     frame::untouched_for()

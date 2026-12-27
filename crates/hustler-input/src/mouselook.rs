@@ -912,6 +912,24 @@ pub fn radial_wheel_active() -> bool {
     }
 }
 
+/// Loading screens and the front end, where fewer pictures a second leave the processor to the threads that load.
+/// After Tequila 0.7.2 (`apps/larp/src/hooks.rs`, `on_loading_screen`), GPL-3.0-or-later.
+fn loading_screen(frontend: bool, system_pause: bool, player: bool, paused: impl FnOnce() -> bool) -> bool {
+    (frontend || system_pause || !player) && !paused()
+}
+
+/// # Safety
+/// The retail title is mapped at base.
+pub(crate) unsafe fn loading(base: usize) -> bool {
+    // SAFETY: the flags and player slot are in the host's mapped image.
+    unsafe {
+        let flag = |rva| ((base + rva) as *const u8).read_volatile() != 0;
+        let player = ((base + LOCAL_PLAYER) as *const u64).read_volatile() != 0;
+        // (The game stopped by itself in the world, as behind its map: no loading screen either.)
+        loading_screen(flag(UI_FRONTEND_ACTIVE), flag(SYS_PAUSE) && !player, player, || flag(USER_PAUSE) || flag(MENU_PAUSE))
+    }
+}
+
 /// Why the mouse is not the look's now, of the title's screens: frontend,
 /// pause, no player yet, the pause or shop menu, a modal; `None` in the
 /// world (the weapon wheel included).

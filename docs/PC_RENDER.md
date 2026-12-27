@@ -76,6 +76,8 @@ engine lets go of its object (`Hears::gone`), and no thread has to look for thos
 turn of the picture, for which it does wait before each present. One clock stands for both. It ticks once in the length of a frame, counted from
 its start, so being late once does not add up; an event happens once a tick; and what has happened since the last wait is not waited for again. The
 engine's settings end at 60 a second: what is as short as that is as short as the player's frame rate (`LARP_FRAME_RATE`) says.
+Loading screens and the main menu are held to 60 pictures a second by default, so what they would cost goes to the threads that load (`LARP_LOADING_FPS`,
+0: as many as there are; benchmark runs are never held; after Tequila 0.7.2 and LarpSandwich Native).
 
 ## Memory
 
@@ -638,6 +640,10 @@ by never making the swap chain for tearing in the first place.
 | `LARP_D3D12_DRED=1` | when the card is lost: which command of which list it was at, by name; every instance of a ray list is looked at (slow) |
 | `LARP_PC_RENDER_SWAP=<folder>` | `<hash>.<stage>.dxil` in it run in the place of the pack's |
 | `LARP_STEADY_LIGHT=0` | the `steady_light` startup default is off (the pack's own temporal GI resolve runs) |
+| `LARP_LOADING_FPS=<fps>` | loading screens and main menu are held to this many pictures a second (60 by default, 0 off) |
+| `LARP_HAIR_TILE_SHADOWS=0` | the `hair_tile_shadows` startup default is off |
+| `LARP_JOB_FUTEX=0` | the SysDependency workers' user-space sleep is off (the title's events) |
+| `LARP_JOB_WORKERS=0` | J-BOX's idle-before-poll patch on the workers is off |
 | `LARP_PC_RENDER_EVERY=<frames>` | how often the counts are logged |
 | `LARP_PC_RENDER_LATE_FILES=<ms>` | every texture of the files comes so much later (to find work that does not wait for one) |
 | `LARP_PC_RENDER_LATE_FRAMES=<ms>` | the data of every frame is copied so much later (to find work that does not wait for it) |

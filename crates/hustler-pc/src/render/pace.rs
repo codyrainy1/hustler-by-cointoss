@@ -5,7 +5,7 @@
 //! stands for all of them. It ticks once in the length of a frame, counted from its start, so that being late once does not add up; and an event
 //! happens once a tick, so no two waits for the same one end on one tick.
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 /// What a wait of the engine's is for: that one counts its frames.
@@ -27,6 +27,31 @@ fn length(asked: Duration, cap: Option<u32>) -> Duration {
     }
 }
 
+/// Loading screens and the main menu need no more pictures than this a second: what they would cost goes to the threads that load. `LARP_LOADING_FPS`: so many
+/// (0: as many as there are). After Tequila 0.7.2 (`render/pace.rs`, GPL-3.0-or-later).
+fn parse_loading_cap(raw: Option<&str>) -> Duration {
+    match raw.and_then(|s| s.trim().parse::<u32>().ok()) {
+        Some(0) => Duration::ZERO,
+        Some(fps @ 1..=1000) => Duration::from_micros(u64::from((1_000_000 + fps / 2) / fps)),
+        _ => SIXTIETH,
+    }
+}
+
+fn benchmark(key: &str) -> bool {
+    matches!(key, "LARP_BENCHMARK" | "LARP_INPUT_SCRIPT") || key.starts_with("LARP_BENCH_") && key != "LARP_BENCH_ROUTE"
+}
+
+fn loading_cap() -> Duration {
+    static CAP: OnceLock<Duration> = OnceLock::new();
+    let cap = *CAP.get_or_init(|| {
+        if std::env::vars_os().any(|(key, _)| key.to_str().is_some_and(benchmark)) {
+            return Duration::ZERO;
+        }
+        parse_loading_cap(std::env::var("LARP_LOADING_FPS").ok().as_deref())
+    });
+    if !cap.is_zero() && hustler_input::on_loading_screen() { cap } else { Duration::ZERO }
+}
+
 struct Clock {
     asked: Duration,
     /// The length of a frame now, since when, and the tick that was then.
@@ -43,6 +68,13 @@ impl Clock {
         // (Ticks only count up.)
         let first = self.last.into_iter().max().unwrap_or(0);
         (self.every, self.since, self.first) = (every, now, first);
+    }
+
+    /// Frames are `every` long from the last tick on that something waited for: it stays where it was.
+    fn stretch(&mut self, every: Duration) {
+        let last = self.last.into_iter().max().unwrap_or(0).max(self.first);
+        self.since += Duration::from_nanos((u128::from(last - self.first) * self.every.as_nanos()) as u64);
+        (self.every, self.first) = (every, last);
     }
 
     /// The tick a wait for `event` that begins `now` and lasts `limit` at the most is to end on, and how long that takes. (Longer than `limit`: its
@@ -82,7 +114,7 @@ impl Pace {
     /// The engine wants frames of so many microseconds (0: as it likes).
     pub(super) fn set(&self, microseconds: u32) {
         let asked = if microseconds == 0 { SIXTIETH } else { Duration::from_micros(microseconds.into()) };
-        let every = length(asked, (self.cap)());
+        let every = length(asked, (self.cap)()).max(loading_cap());
         {
             let mut c = self.clock();
             c.asked = asked;
@@ -95,20 +127,26 @@ impl Pace {
     pub(super) fn wait(&self, event: u32, milliseconds: u32, how: u32) -> (bool, Option<u64>) {
         let place = (event as usize).min(2);
         let limit = Duration::from_millis(milliseconds.into());
+        let loading = loading_cap();
         let (tick, left, every) = {
             let mut c = self.clock();
             let now = Instant::now();
             // (The player may have changed it.)
-            let every = length(c.asked, (self.cap)());
+            let every = length(c.asked, (self.cap)()).max(loading);
             if every != c.every {
-                c.set(every, now);
+                c.stretch(every);
             }
             let (tick, left) = c.next(place, limit, now);
             (tick, left, every)
         };
         let came = left <= limit;
         let slept = left.min(limit);
-        sleep(slept);
+        if loading.is_zero() {
+            sleep(slept);
+        } else if !slept.is_zero() {
+            // (The processor is left to the threads that load, instead of being kept awake for the wait's end.)
+            std::thread::sleep(slept);
+        }
         if came {
             let mut c = self.clock();
             c.last[place] = c.last[place].max(tick);
@@ -151,6 +189,21 @@ mod tests {
     const MS: Duration = Duration::from_millis(1);
 
     #[test]
+    fn loading_screen_fps_defaults_to_sixty_and_accepts_zero_or_valid_overrides() {
+        for raw in [None, Some("bogus"), Some("1001")] {
+            assert_eq!(parse_loading_cap(raw), Duration::from_micros(16_667));
+        }
+        assert_eq!(parse_loading_cap(Some("0")), Duration::ZERO);
+        assert_eq!(parse_loading_cap(Some(" 120 ")), Duration::from_micros(8_333));
+        assert_eq!(parse_loading_cap(Some("1")), Duration::from_secs(1));
+        assert_eq!(parse_loading_cap(Some("1000")), Duration::from_millis(1));
+        for key in ["LARP_BENCHMARK", "LARP_INPUT_SCRIPT", "LARP_BENCH_SECONDS"] {
+            assert!(benchmark(key));
+        }
+        assert!(!benchmark("LARP_BENCH_ROUTE"));
+    }
+
+    #[test]
     fn a_frame_is_as_long_as_the_engine_and_the_player_want() {
         let of = |us, cap| length(Duration::from_micros(us), cap).as_micros();
         assert_eq!([None, Some(0), Some(60), Some(240), Some(40), Some(30)].map(|cap| of(16_667, cap)), [16_667, 16_667, 16_666, 4_166, 25_000, 33_333]);
@@ -178,6 +231,10 @@ mod tests {
         assert_eq!(c.next(2, ever, start + 34 * MS), (4, 6 * MS));
         // One that only looks finds nothing unless the tick is that near.
         assert_eq!(c.next(0, Duration::ZERO, start + 34 * MS), (4, 6 * MS));
+        // A little longer from the last tick on: that stays where it was, at 30.
+        let mut longer = Clock { last: [2, 0, 3], ..Clock { asked: SIXTIETH, every: 10 * MS, since: start, first: 0, last: [0; 3] } };
+        longer.stretch(12 * MS);
+        assert_eq!(longer.next(2, ever, start + 35 * MS), (4, 7 * MS));
         // Frames of another length count on from the last tick.
         c.set(20 * MS, start + 50 * MS);
         assert_eq!(c.next(2, ever, start + 55 * MS), (4, 15 * MS));

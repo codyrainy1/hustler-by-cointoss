@@ -34,7 +34,7 @@ use windows::Win32::System::Threading::{
 const KINDS: usize = 256;
 const MOST: usize = 128;
 
-/// The least a job has to take to go ahead of its turn (microseconds): a shorter one cannot hold the frame up by much, wherever it stands.
+/// The usual threshold for advancing a job and for raising its thread's priority, in microseconds.
 const LONG: u32 = 3_000;
 
 /// What is known of a kind of job, in microseconds; moments are counted from when the frame's first job was queued.
@@ -121,19 +121,25 @@ struct Waits {
     ready: bool,
 }
 
-/// Which of the jobs that wait (the oldest first) one of `threads` threads is to record now: the oldest, unless there is one that can begin and takes at
-/// least [`LONG`], and at least half as long as the rest would keep the others busy. (How long a job takes has in it what its thread stood, so the rest
+/// Which of the jobs that wait (the oldest first) one of `threads` threads is to record now: the oldest, unless there is one that can begin and takes
+/// at least half as long as the rest would keep the others busy. (How long a job takes has in it what its thread stood, so the rest
 /// looks longer than it is, and what begins just in time ends the frame.) The longest of those, if there are several.
-fn choice(waits: &[Waits], threads: u32) -> usize {
-    let all: u64 = waits.iter().map(|w| u64::from(w.takes)).sum();
-    let others = 2 * u64::from(threads.max(2) - 1);
-    let mut chosen = (0, LONG - 1);
-    for (k, w) in waits.iter().enumerate() {
-        if w.ready && w.takes > chosen.1 && u64::from(w.takes) * others >= all - u64::from(w.takes) {
+fn choice(waits: impl Iterator<Item = Waits>, threads: u32) -> usize {
+    // With the five workers used by async compute, only two can go ahead. Let them
+    // start shorter lighting and water jobs too, without raising their priority.
+    let minimum = if threads == 5 { LONG / 2 } else { LONG };
+    let mut all = 0u64;
+    let mut chosen = (0, 0);
+    for (k, w) in waits.enumerate() {
+        all += u64::from(w.takes);
+        if w.ready && w.takes > chosen.1 {
             chosen = (k, w.takes);
         }
     }
-    chosen.0
+    // If the longest ready job fails this test, so does every shorter one.
+    let others = 2 * u64::from(threads.max(2) - 1);
+    let duration = u64::from(chosen.1);
+    if chosen.1 >= minimum && duration.saturating_mul(others) >= all - duration { chosen.0 } else { 0 }
 }
 
 /// From when on a job can begin, after one that was thought to at `before` was taken at `taken` and began at `began`. If its thread stood in between it could
@@ -248,20 +254,22 @@ impl State {
             let slots = (ring - r.slots_before) as *mut usize;
             let job = |k: usize| slots.add((read + 1 + k) % r.len).read();
             let kind = |job: usize| ((job + r.task_id) as *const u32).read() as usize;
-            // Up to the first that is none: behind a frame's jobs there is one for each thread, which sends it to sleep until the next frame.
-            let mut waits = [Waits::default(); MOST];
-            let mut n = 0;
-            while n < count.min(MOST) && job(n) != 0 {
-                if let Some(k) = self.kinds.get(kind(job(n))) {
-                    waits[n] = Waits { takes: k.takes.load(Relaxed), ready: k.ready.load(Relaxed) <= now };
-                }
-                n += 1;
-            }
-            if n == 0 {
+            if job(0) == 0 {
                 return None;
             }
             let threads = (self.threads as *const u32).read_volatile();
-            let chosen = if self.on && self.ahead.load(Relaxed) < threads / 2 { choice(&waits[..n], threads) } else { 0 };
+            // While holding the ring lock, FIFO workers only need the head. Everyone
+            // else scans once, stopping at the first end-of-frame sentinel.
+            let chosen = if self.on && count > 1 && self.ahead.load(Relaxed) < threads / 2 {
+                let waits = (0..count.min(MOST)).map(job).take_while(|&p| p != 0).map(|p| {
+                    self.kinds
+                        .get(kind(p))
+                        .map_or_else(Waits::default, |k| Waits { takes: k.takes.load(Relaxed), ready: k.ready.load(Relaxed) <= now })
+                });
+                choice(waits, threads)
+            } else {
+                0
+            };
             if chosen > 0 {
                 put_first(slots, r.len, read, chosen);
                 self.ahead.fetch_add(1, Relaxed);
@@ -389,23 +397,27 @@ pub(super) unsafe fn install(base: usize, hooks: &'static Hooks) -> Result<(), S
 mod tests {
     use super::*;
 
+    fn choice(waits: &[Waits], threads: u32) -> usize {
+        super::choice(waits.iter().copied(), threads)
+    }
+
     fn ready(takes: &[u32]) -> Vec<Waits> {
         takes.iter().map(|&takes| Waits { takes, ready: true }).collect()
     }
 
-    /// Eight threads that each take their next job when they are done with one: when the last is done, and when the first dozen of the ring are. Each job:
+    /// N threads that each take their next job when they are done with one: when the last is done, and when the first dozen of the ring are. Each job:
     /// how long it takes, and from when on it can begin.
-    fn frame(jobs: &[(u32, u32)], order: bool) -> (u32, u32) {
+    fn frame<const N: usize>(jobs: &[(u32, u32)], order: bool) -> (u32, u32) {
         let mut waits: Vec<_> = jobs.iter().copied().enumerate().collect();
         // Until when each is busy, and whether with a job taken ahead of its turn.
-        let mut threads = [(0u32, false); 8];
+        let mut threads = [(0u32, false); N];
         let mut first = 0;
         while !waits.is_empty() {
-            let free = (0..8).min_by_key(|&i| threads[i].0).unwrap();
+            let free = (0..N).min_by_key(|&i| threads[i].0).unwrap();
             let now = threads[free].0;
             threads[free].1 = false;
             let asked: Vec<_> = waits.iter().map(|&(_, (takes, from))| Waits { takes, ready: from <= now }).collect();
-            let k = if order && threads.iter().filter(|t| t.1).count() < 4 { choice(&asked, 8) } else { 0 };
+            let k = if order && threads.iter().filter(|t| t.1).count() < N / 2 { choice(&asked, N as u32) } else { 0 };
             let (place, (takes, from)) = waits.remove(k);
             threads[free] = (now.max(from) + takes, k > 0);
             if place < 12 {
@@ -422,10 +434,32 @@ mod tests {
             20, 7, 2, 7, 8, 16, 31, 5, 10, 36, 19, 14, 11, 7, 5, 29, 23, 3, 2, 5, 5, 5, 5, 27, 11, 4, 23, 16, 98, 11, 65, 22, 21, 14, 17, 5,
         ];
         let jobs: Vec<_> = city.iter().map(|&t| (t * 100, if t == 65 { 2_700 } else { 0 })).collect();
-        let ((before, first_before), (after, first_after)) = (frame(&jobs, false), frame(&jobs, true));
+        let ((before, first_before), (after, first_after)) = (frame::<8>(&jobs, false), frame::<8>(&jobs, true));
         assert!(before >= 12_000, "{before}");
         assert!(after <= 10_300, "{after}: no longer than its longest job, or hardly");
         assert!(first_after <= first_before + 1_500, "what the card runs first is not much later: {first_after} and {first_before}");
+
+        // A synthetic shorter frame with the same proportions. All jobs are
+        // under 3 ms, so the former threshold kept the entire wave in FIFO.
+        let short: Vec<_> = jobs.iter().map(|&(takes, from)| (takes / 4, from / 4)).collect();
+        let (before, first_before) = frame::<5>(&short, false);
+        let (after, first_after) = frame::<5>(&short, true);
+        assert!(after + 500 <= before, "{before} to {after}");
+        assert!(first_after <= first_before + 250);
+    }
+
+    #[test]
+    fn five_workers_advance_only_ready_jobs_that_can_delay_the_frame() {
+        let mut waits = ready(&[300, 1_600, 2_450]);
+        waits[2].ready = false;
+        assert_eq!(choice(&waits, 5), 1);
+        waits[2].ready = true;
+        assert_eq!(choice(&waits, 5), 2);
+        assert_eq!(choice(&waits, 6), 0);
+        assert_eq!(choice(&ready(&[300, 1_499]), 5), 0);
+        let mut busy = ready(&[1_500; 20]);
+        busy[19].takes = 2_450;
+        assert_eq!(choice(&busy, 5), 0);
     }
 
     #[test]
@@ -489,8 +523,12 @@ mod tests {
 
     impl Ring {
         fn new(read: u32, on: bool) -> Ring {
+            Self::with_threads(read, on, 8)
+        }
+
+        fn with_threads(read: u32, on: bool, count: u32) -> Ring {
             let phases = super::super::places().unwrap().render_phases.as_ref().unwrap();
-            let threads = Box::leak(Box::new(8u32));
+            let threads = Box::leak(Box::new(count));
             let state = State::new(&phases.ring, phases.names, 0, std::ptr::from_ref(threads) as usize, on);
             let mut ring = Ring { words: vec![0; phases.ring.len + 8], jobs: Vec::new(), state };
             ring.set(phases.ring.read_at, read);
@@ -566,6 +604,22 @@ mod tests {
         ring.takes(&[(1, 10_000)]);
         ring.queue(&[Some(90), Some(1)]);
         assert_eq!([ring.take().0, ring.take().0], [Some(90), Some(1)]);
+    }
+
+    #[test]
+    fn five_workers_keep_three_in_order_across_the_ring_end() {
+        let mut ring = Ring::with_threads(125, true, 5);
+        ring.takes(&[(1, 2_450), (11, 1_625), (17, 1_550), (90, 100)]);
+        ring.queue(&[Some(90), Some(90), Some(17), Some(11), Some(1), None, Some(1)]);
+        let lighting = ring.take().1.unwrap();
+        assert_eq!(lighting, Took { kind: 1, ahead: true });
+        assert_eq!(ring.take().1, Some(Took { kind: 11, ahead: true }));
+        assert_eq!(ring.take().1, Some(Took { kind: 90, ahead: false }));
+        ring.state.record(lighting, || ());
+        assert_eq!(ring.take().1, Some(Took { kind: 17, ahead: true }));
+        assert_eq!(ring.take().0, Some(90));
+        assert_eq!(ring.take(), (None, None));
+        assert_eq!(ring.take().0, Some(1));
     }
 
     #[test]

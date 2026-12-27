@@ -10,6 +10,7 @@ mod imports;
 mod layouts;
 mod memory;
 mod movies;
+mod naps;
 mod network;
 pub(crate) mod pieces;
 pub mod program;
@@ -112,6 +113,7 @@ fn game() -> &'static Game {
 fn ours(base: usize) -> Vec<Ours> {
     let lists = [
         memory::imports(base),
+        naps::imports(),
         files::imports(),
         title::imports(),
         window::imports(),

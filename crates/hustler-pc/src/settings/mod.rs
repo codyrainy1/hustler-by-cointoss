@@ -255,6 +255,7 @@ fn tell(o: &Opt) {
         Target::AllowTearing => crate::render::set_allow_tearing(value.map_or(true, |v| v != 0.0)),
         Target::RainFix => crate::engine::set_rain_fix(value.map(|v| v != 0.0)),
         Target::WeatherFix => crate::engine::set_weather_fix(value.map(|v| v != 0.0)),
+        Target::HairTileShadows => crate::engine::set_hair_tile_shadows(value.map(|v| v != 0.0)),
         Target::DualSenseTriggers => hustler_input::dualsense::set_triggers(value.map(|v| v != 0.0)),
         Target::DualSenseTriggerStrength => {
             hustler_input::dualsense::set_trigger_strength(value.map(|v| v.round().clamp(0.0, 100.0) as u8))

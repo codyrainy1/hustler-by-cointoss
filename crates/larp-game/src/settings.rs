@@ -101,6 +101,9 @@ pub enum Target {
     RainFix,
     /// Release weather a mission left locked and move the season on with the story (default on).
     WeatherFix,
+    /// Hair shadows in the sun (`engine/hair.rs`, LMB/LarpSandwich): the title's
+    /// tile list is given to hair's sun shadows at startup.
+    HairTileShadows,
     /// Forward the title's PS5 adaptive-trigger effects, the R2 vehicle
     /// notch and PS5 rumble curve to a PlayStation pad: 0 off, 1 on.
     DualSenseTriggers,
@@ -163,6 +166,7 @@ impl Target {
             Target::AllowTearing
             | Target::RainFix
             | Target::WeatherFix
+            | Target::HairTileShadows
             | Target::DualSenseTriggers
             | Target::DualSenseSpeedLimiter
             | Target::DualSenseHaptics
@@ -210,6 +214,7 @@ impl Target {
             | Target::SteadyLight
             | Target::RainFix
             | Target::WeatherFix
+            | Target::HairTileShadows
             | Target::DualSenseTriggers
             | Target::DualSenseTriggerStrength
             | Target::DualSenseSpeedLimiter
@@ -986,6 +991,16 @@ pub const SETTINGS: &[Setting] = &[
         target: Target::WeatherFix,
         choices: SWITCH,
         when: When::Start("the weather hooks are placed once at startup"),
+        env: None,
+    },
+    Setting {
+        key: "hair_tile_shadows",
+        page: Page::Picture,
+        label: "Hair shadows in the sun",
+        about: "Hair with the sun behind it is shaded as it should be and does not glow through. Takes effect at the next start.",
+        target: Target::HairTileShadows,
+        choices: SWITCH,
+        when: When::Start("the engine's hair shadow patch is placed once at startup"),
         env: None,
     },
     Setting {

@@ -11,13 +11,18 @@ pub mod budget;
 pub mod crowds;
 pub mod effects;
 pub mod first_person;
+mod futex;
+mod hair;
+mod hotspots;
 pub(crate) mod jobs;
+mod joinwake;
 mod low_latency;
 pub(crate) mod order;
 pub mod rain;
 mod rain_range;
 mod ranges;
 mod small;
+mod spins;
 mod tables;
 mod textures;
 pub mod threads;
@@ -35,6 +40,11 @@ pub(crate) fn set_weather_fix(on: Option<bool>) {
 /// The Rain fix row: live, read on the title's weather thread.
 pub(crate) fn set_rain_fix(on: Option<bool>) {
     rain::set(on);
+}
+
+/// The Hair shadows in the sun row: the byte patch is placed once, before the title runs.
+pub(crate) fn set_hair_tile_shadows(on: Option<bool>) {
+    hair::set(on);
 }
 
 pub(crate) fn request_reset() {
@@ -94,6 +104,8 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         textures::install(base)?;
         small::install(base, hooks)?;
         low_latency::install(base, hooks)?;
+        // (It compares places that the next one changes.)
+        joinwake::install(crate::title::BUILD, base);
         jobs::install(base)?;
         order::install(base, hooks)?;
         effects::install(base)?;
@@ -101,10 +113,20 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         view_angle::install(base)?;
         crowds::install(base, hooks)?;
         rain_range::install(base, hooks)?;
+        hair::install(base);
     }
     // On by default; the F10 settings (`weather_fix`, `rain_fix`) or `LARP_WEATHER_FIX=0` / `LARP_RAIN_FIX=0` turn them off.
     weather::install(base);
     rain::install(base, weather::installed());
     tracing::info!("the engine: every change is in place");
     Ok(())
+}
+
+/// The last changes, behind everybody else's: others compare the lock's first bytes and call it, which is replaced here. (After Tequila 0.7.2.)
+///
+/// # Safety
+/// As for [`install`], with everything else in place.
+pub unsafe fn finish(base: usize, info: &larp_pe::ImageInfo) {
+    spins::install(base);
+    hotspots::install(base, info);
 }
