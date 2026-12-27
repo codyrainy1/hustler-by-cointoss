@@ -156,6 +156,7 @@ impl Pack {
     }
 
     pub fn open(path: &Path) -> Result<Self, String> {
+        super::steady::freeze();
         let map = Map::of(path)?;
         let programs = index(map.bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
         Ok(Self { map: Arc::new(map), programs, others: None })
@@ -200,7 +201,14 @@ impl Pack {
             if read.stage == of { Ok(Arc::new(read)) } else { Err(format!("its binding data is that of a {} program", name(read.stage))) }
         });
         let bindings = bindings.clone().map_err(|e| format!("{} program {hash:016x}: {e}", name(stage)))?;
-        Ok(Program { code: self.other(hash, stage).unwrap_or_else(|| self.code(entry)), bindings })
+        let code = self.other(hash, stage).unwrap_or_else(|| {
+            let own = self.code(entry);
+            match super::steady::replace(hash, stage, &own) {
+                Some(steady) => Code(In::Own(steady)),
+                None => own,
+            }
+        });
+        Ok(Program { code, bindings })
     }
 
     /// The code of a joined program: of `stage` `Mesh` under a key of [`super::joined`], of `Pixel` or `Quad` under the program's hash.

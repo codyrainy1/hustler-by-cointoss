@@ -49,6 +49,8 @@ pub enum Target {
     Sharpener,
     /// DLSS Ray Reconstruction: 0 off, 1 on.
     RayReconstruction,
+    /// Beer's steady indirect light (GI temporal resolve): 0 off, 1 on.
+    SteadyLight,
     /// DLSS 5 neural rendering on the finished picture
     /// (`larp_gpu::dlss::nr`, experimental): 0 off, 1 on.
     NeuralRendering,
@@ -142,6 +144,7 @@ impl Target {
             Target::DlssPreset => Some("E"),
             Target::Sharpening => Some("0.2"),
             Target::RayReconstruction => Some("off"),
+            Target::SteadyLight => Some("on"),
             Target::NeuralRendering => Some("off"),
             Target::NeuralRenderingScale => Some("100%"),
             Target::Sharpener => Some("rcas"),
@@ -204,6 +207,7 @@ impl Target {
             | Target::PanelScale
             | Target::PanelSide
             | Target::AllowTearing
+            | Target::SteadyLight
             | Target::RainFix
             | Target::WeatherFix
             | Target::DualSenseTriggers
@@ -650,6 +654,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("off", 0.0), c("on", 1.0)],
         when: When::Now,
         env: Some("LARP_RR"),
+    },
+    Setting {
+        key: "steady_light",
+        page: Page::Picture,
+        label: "Steady indirect light",
+        about: "Keeps indirect light in dark places and on far ceilings from flickering while the view rests. Takes effect at the next start.",
+        target: Target::SteadyLight,
+        choices: SWITCH,
+        when: When::Start("the GI resolve program is chosen once at startup"),
+        env: None,
     },
     Setting {
         key: "neural_rendering",

@@ -247,6 +247,7 @@ fn tell(o: &Opt) {
         }
         Target::DlssPreset => crate::dlss::set_preset(value.map_or(5, |v| (v.round() as u32).clamp(1, 15))),
         Target::RayReconstruction => crate::render::rr::ask(value == Some(1.0)),
+        Target::SteadyLight => crate::render::set_steady_light(value.map(|v| v != 0.0)),
         Target::FrameGeneration => crate::streamline::set_frame_generation(value.map_or(0, |v| v.round().clamp(0.0, 3.0) as u32)),
         Target::Reflex => crate::streamline::set_reflex(value.map_or(0, |v| v.round().clamp(0.0, 2.0) as u32)),
         Target::TrafficDensity => engine::crowds::set_cars(value.map(|v| v as f32)),

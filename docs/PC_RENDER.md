@@ -608,6 +608,9 @@ may make the same one at once; the first in stays), and each of the engine's sha
 
 ## Switches
 
+`steady_light` (menu, Picture; `render/steady.rs`; on by default, from the next start) runs Beer's steady temporal GI resolve
+(`shaders/gi_steady_tabled.dxil` or `shaders/gi_steady_lists.dxil`, ported from VODKA via Darner's GI Experimental release) in place of the pack's compute program `34fb51b8a0312e82` when its PSV0 declarations match, so the pack's own binding data still holds. The pack's program runs when it is off, when the bindings differ, or when the program is not meant for the pack's translation. `LARP_STEADY_LIGHT=0` changes the startup default.
+
 | switch | |
 |---|---|
 | `LARP_PC_RENDER_PACK=<file>` | the finished programs, with the list of the engine's pipelines beside them (`.pipelines`); without it `render.pack` beside the program |
@@ -634,6 +637,7 @@ by never making the swap chain for tearing in the first place.
 | `LARP_D3D12_DEBUG=1` | the debug layer of Direct3D (very slow) |
 | `LARP_D3D12_DRED=1` | when the card is lost: which command of which list it was at, by name; every instance of a ray list is looked at (slow) |
 | `LARP_PC_RENDER_SWAP=<folder>` | `<hash>.<stage>.dxil` in it run in the place of the pack's |
+| `LARP_STEADY_LIGHT=0` | the `steady_light` startup default is off (the pack's own temporal GI resolve runs) |
 | `LARP_PC_RENDER_EVERY=<frames>` | how often the counts are logged |
 | `LARP_PC_RENDER_LATE_FILES=<ms>` | every texture of the files comes so much later (to find work that does not wait for one) |
 | `LARP_PC_RENDER_LATE_FRAMES=<ms>` | the data of every frame is copied so much later (to find work that does not wait for it) |

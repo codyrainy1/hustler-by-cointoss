@@ -8,6 +8,7 @@ This repository contains source code and build tools. The **Releases** page has 
 
 - **DLSS** support with F10 / `settings.ini` options for Upscaler, Upscaler mode (Native / DLAA, Ultra Quality, Quality, Balanced, Performance, Ultra Performance), and DLSS preset (A–O, default E).
 - **DLSS Ray Reconstruction** (`ray_reconstruction = on` in `settings.ini` or F10 → Picture → Ray Reconstruction). Uses `nvngx_dlssd.dll` (included in `bin/dlss/`) with guides built from the engine's surfaces, camera and traced reflections. Works with the DLSS upscaler; set it before launching so the title's reflection spatial filter is turned off at startup.
+- **Steady indirect light** (Beer's steady temporal GI resolve, ported from VODKA via Darner / Volteone's GI Experimental release): keeps indirect light in dark places and glossy light on far ceilings from flickering while the view rests. On by default; F10 -> Picture -> **Steady indirect light** (`steady_light`, from the next start) turns it off and runs the pack's own resolve. `LARP_STEADY_LIGHT=0` sets the startup default to off.
 - **DualSense support ported from Beer 0.15.2** with its own F10 page and `[dualsense]` settings: haptics and gain, adaptive triggers and strength (0-100%), trigger rumble (Vibrate / Wall / Off), Adaptive Speed Limiter, lightbar, touchpad gestures, touchpad map pan/pinch (one finger pans the map, two pinch), controller speaker and gain, radio calls through the speaker, and PS5 fine shake (engine/road haptics and pad shake). No effect on other controllers.
 - **Kept-texture VRAM floor (from Visix Hustler)**: on a nearly full card up to 384 MiB of textures nobody is showing stay on the GPU while 256 MiB of the card remains free, instead of being dropped and read again (on 8 GB cards none stayed before). Automatic on every card when memory gets tight; `LARP_KEPT_FLOOR_MB` changes the floor (default 384, 0 turns it off).
 - **Weather and rain fixes** ported from Visix/Larp (on by default in F10 -> Picture as **Rain fix** and **Weather fix**): rainy weathers that bring clouds without drops get the game's own rain (the sky and drops follow the rain), and weather a mission left locked is released while the season moves on with the story. Rain fix (`rain_fix`) applies live; Weather fix (`weather_fix`) places its hooks at startup. `LARP_RAIN_FIX=0` / `LARP_WEATHER_FIX=0` turn them off.
@@ -18,7 +19,7 @@ This repository contains source code and build tools. The **Releases** page has 
 - **NVIDIA Reflex** Off / On / Boost.
 - **HDR** option (requires Windows HDR to be enabled for the display).
 - **Resolution** selector in F10 (requires a restart).
-- **F10 settings menu** for all of the above (Picture page and DualSense page). Upscaler mode, DLSS preset, Frame generation, NVIDIA Reflex, Allow tearing, Ray Reconstruction and all DualSense options apply live; Upscaler on/off, Frame generator, HDR and Resolution take effect at the next start.
+- **F10 settings menu** for all of the above (Picture page and DualSense page). Upscaler mode, DLSS preset, Frame generation, NVIDIA Reflex, Allow tearing, Ray Reconstruction and all DualSense options apply live; Upscaler on/off, Frame generator, Steady indirect light, HDR and Resolution take effect at the next start.
 - `COMPILE-ALL.cmd` helper to precompile known pipelines into the user cache.
 - `FIX-STUTTER.cmd` one-click stutter fix (see below).
 - `NO-LOW-ADDRESSES-FIX.cmd` one-click fix for the `no low addresses` / `16 MiB of low addresses are too few` startup error (see below).
@@ -91,7 +92,7 @@ If you prefer the manual steps: run `MAKE.cmd` once, then `START.cmd`.
 
 ### F10 settings
 
-Open F10 in game. The menu has pages for **Picture**, **DualSense**, **The engine's own**, and **Keys and mouse**.
+Open F10 in game. The menu has pages for **Picture**, **DualSense**, **The engine's own**, and **Keys and mouse**. Picture also has **Steady indirect light** (on by default, applies at the next start).
 
 - **Picture**: HDR, Resolution, Upscaler, Upscaler mode, DLSS preset, Ray Reconstruction, Frame generation, Frame generator, NVIDIA Reflex, Frame-rate cap, Rain fix, Weather fix, Allow tearing, and the other picture options. Upscaler mode, DLSS preset, Frame generation, NVIDIA Reflex, Ray Reconstruction, Rain fix, Allow tearing and Frame-rate cap apply live; Upscaler on/off, Frame generator, Weather fix, HDR and Resolution take effect at the **next start**. Ray Reconstruction turns off the title's reflection spatial filter only at startup, so enable it before launching for full effect.
 - **DualSense**: haptics and gain, adaptive triggers and trigger strength, trigger rumble, speed limiter, lightbar, touchpad gestures, touchpad map (one-finger pan / two-finger pinch on the map, on by default), speaker and speaker gain, radio calls, and PS5 fine shake. All apply live.
@@ -147,6 +148,6 @@ cargo build --release --locked -p hustler-game
 
 - **Hustler** — made by **CoinTosser**; this is a modified copy of version d137. All credit for Hustler goes to CoinTosser.
 - Additional DLSS / HDR / Reflex / frame generation / F10 / Skodar work and this repackaging — **CoinToss**.
-- **DualSense** support adapts **Beer 0.15.2**; **Ray Reconstruction** guides adapt **Darner**'s native Hustler port (GPL-3.0-or-later).
+- **DualSense** support adapts **Beer 0.15.2**; **Ray Reconstruction** guides adapt **Darner**'s native Hustler port (GPL-3.0-or-later); **Steady indirect light** adapts Beer's steady GI resolve via **VODKA** and **Darner / Volteone's GI Experimental release** (GPL-3.0-or-later).
 - Hustler builds on the work of upstream compatibility-layer projects and their contributors; source-file notices are kept for their authors.
 - Licence: **GPL-3.0-or-later**, see `LICENSE`.

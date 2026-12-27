@@ -84,6 +84,7 @@ mod sizes;
 pub(crate) mod slow;
 pub(crate) mod space;
 mod start;
+mod steady;
 mod stock;
 pub(crate) mod submit;
 pub(crate) mod targets;
@@ -105,6 +106,11 @@ pub use start::{Places, install};
 /// Whether presents may tear where the display allows it (`allow_tearing` in the settings; takes effect at once).
 pub(crate) fn set_allow_tearing(on: bool) {
     screen::set_allow_tearing(on);
+}
+
+/// Beer's steady indirect light (`steady_light` in the settings; chosen once when the pack is opened).
+pub(crate) fn set_steady_light(on: Option<bool>) {
+    steady::ask(on);
 }
 
 /// Makes the device this renderer draws with. An error says what the PC's cards lack. Call once, before anything else asks for a device.
