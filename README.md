@@ -104,7 +104,7 @@ Settings are stored in `%LOCALAPPDATA%\Hustler\data\7952987A\settings.ini` (Dual
 
 Requirements: Rust 1.98.1 (pinned by `rust-toolchain.toml`) and Visual Studio C++ build tools.
 
-The release profile already uses `opt-level = 3`, Fat LTO and `codegen-units = 1`. Build with:
+The release profile already uses `opt-level = 3`, Fat LTO and `codegen-units = 1`. The DLLs in the release packages are also PGO-optimized (`-C profile-use`): an instrumented build was trained on three gameplay runs (startup, Hustler menu, on-foot movement and camera, F9/F10 overlays) on a Ryzen 9 7900X with an RTX 3080, and the merged profile was applied to all four CPU variants. Build with:
 
 ```bat
 cargo build --release --locked -p hustler-game
