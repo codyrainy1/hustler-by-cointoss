@@ -101,6 +101,9 @@ pub(crate) fn over(size: [u32; 2]) -> Vec<Arc<Pane>> {
 pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
     const F9: usize = 0x78;
     const F10: usize = 0x79;
+    /// `[` and `]`: the frame-rate cap down and up, while F9 shows all of the figures.
+    const LOWER: usize = 0xdb;
+    const HIGHER: usize = 0xdd;
     const STILL_DOWN: isize = 1 << 30;
     if THREAD.get().is_none() {
         return false;
@@ -123,9 +126,19 @@ pub(crate) fn message(message: u32, wparam: usize, lparam: isize) -> bool {
             }
             true
         }
-        (_, WM_KEYUP | WM_SYSKEYUP | WM_CHAR | WM_SYSCHAR) => open(),
+        (_, WM_KEYUP | WM_SYSKEYUP | WM_CHAR | WM_SYSCHAR) => open() || (FIGURES.load(Relaxed) == 2 && matches!(wparam, LOWER | HIGHER)),
         _ if down && open() => {
             tell(Event::Key { vk: which(wparam, lparam), again });
+            true
+        }
+        (LOWER | HIGHER, _) if FIGURES.load(Relaxed) == 2 => {
+            if down && !again {
+                let step = if wparam == HIGHER { 1 } else { -1 };
+                if let Err(why) = settings::step_frame_cap(step) {
+                    tracing::warn!("panels: frame cap: {why}");
+                }
+                tell(Event::Changed);
+            }
             true
         }
         _ => false,
@@ -223,7 +236,12 @@ fn leaves() -> Vec<Leaf> {
     use larp_game::settings::Page;
     let all = settings::shown();
     let leaf = |name, page| Leaf { name, items: all.iter().filter(|o| o.def.page == page).map(item).collect() };
-    vec![leaf("Picture", Page::Picture), leaf("The engine's own", Page::Untested), controls::leaf()]
+    vec![
+        leaf("Picture", Page::Picture),
+        leaf("DualSense", Page::DualSense),
+        leaf("The engine's own", Page::Untested),
+        controls::leaf(),
+    ]
 }
 
 fn item(o: &settings::Shown) -> Item {
@@ -251,6 +269,8 @@ struct Panels {
     pads: Pads,
     /// The figures: how much of them is painted, and when they are painted anew.
     figures: u8,
+    /// The frame-rate cap the figures last showed (`settings::frame_cap`).
+    cap: Option<u32>,
     load: Option<Load>,
     next: Option<Instant>,
     /// The panels as they were painted last: the menu, the figures.
@@ -289,6 +309,7 @@ impl Panels {
         let picture = [(packed >> 32) as u32, packed as u32];
         let another = std::mem::replace(&mut self.picture, picture) != picture;
         let figures = FIGURES.load(Relaxed);
+        let cap = settings::frame_cap();
         let mut menu_changed = another;
         if open() && self.menu.is_none() {
             let mut menu = Menu::new(leaves());
@@ -341,11 +362,12 @@ impl Panels {
                 self.menu = None;
             }
         }
-        let figures_due = figures > 0 && (another || figures != self.figures || self.next.is_none_or(|next| now >= next));
+        let figures_due = figures > 0 && (another || figures != self.figures || self.cap != cap || self.next.is_none_or(|next| now >= next));
         if !menu_changed && !figures_due && figures == self.figures {
             return;
         }
         self.figures = figures;
+        self.cap = cap;
         if picture[0] == 0 {
             return;
         }
@@ -359,6 +381,7 @@ impl Panels {
             let all = figures == 2;
             let load = self.load.get_or_insert_with(Load::default);
             let mut numbers = Figures::of_frames(&render::frames::last_minute());
+            numbers.cap = cap;
             if all {
                 load.fill(&mut numbers, now);
             }

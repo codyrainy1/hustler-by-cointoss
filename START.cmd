@@ -18,9 +18,9 @@ set "LARP_DATA_DIR=%LOCALAPPDATA%\Hustler\data"
 set "LARP_CACHE_DIR=%LOCALAPPDATA%\Hustler\cache"
 set "LARP_NO_MODS=1"
 set "LARP_DISPLAY_MODE=borderless"
-set "LARP_FRAME_RATE=120"
 set "LARP_DSTORAGE_CACHE_GB=15"
-rem DLSS, HDR, Reflex and frame generation are set in F10 / settings.ini
+rem Frame-rate cap, DLSS, HDR, Reflex and frame generation are set in F10 / settings.ini
+rem (LARP_FRAME_RATE in the environment would win over the menu and lock the frame-rate cap row.)
 rem game-derived data must stay outside the source tree (.larp-root)
 if not exist "%LARP_DATA_DIR%" mkdir "%LARP_DATA_DIR%"
 if not exist "%LARP_CACHE_DIR%" mkdir "%LARP_CACHE_DIR%"

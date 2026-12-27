@@ -246,16 +246,65 @@ fn tell(o: &Opt) {
             }
         }
         Target::DlssPreset => crate::dlss::set_preset(value.map_or(5, |v| (v.round() as u32).clamp(1, 15))),
+        Target::RayReconstruction => crate::render::rr::ask(value == Some(1.0)),
         Target::FrameGeneration => crate::streamline::set_frame_generation(value.map_or(0, |v| v.round().clamp(0.0, 3.0) as u32)),
         Target::Reflex => crate::streamline::set_reflex(value.map_or(0, |v| v.round().clamp(0.0, 2.0) as u32)),
         Target::TrafficDensity => engine::crowds::set_cars(value.map(|v| v as f32)),
         Target::ScreenEffect(effect) => engine::effects::keep(effect, value != Some(0.0)),
+        Target::AllowTearing => crate::render::set_allow_tearing(value.map_or(true, |v| v != 0.0)),
+        Target::DualSenseTriggers => hustler_input::dualsense::set_triggers(value.map(|v| v != 0.0)),
+        Target::DualSenseTriggerStrength => {
+            hustler_input::dualsense::set_trigger_strength(value.map(|v| v.round().clamp(0.0, 100.0) as u8))
+        }
+        Target::DualSenseSpeedLimiter => hustler_input::dualsense::set_speed_limiter(value.map(|v| v != 0.0)),
+        Target::DualSenseHaptics => hustler_input::dualsense::set_haptics(value.map(|v| v != 0.0)),
+        Target::DualSenseHapticsGain => hustler_input::dualsense::set_haptics_gain(value.map(|v| v as f32)),
+        Target::DualSenseLightbar => hustler_input::dualsense::set_lightbar(value.map(|v| v != 0.0)),
+        Target::DualSenseTouchpad => {
+            hustler_input::dualsense::set_touchpad(value.map(|v| v.round().clamp(0.0, 2.0) as u8))
+        }
+        Target::DualSenseSpeaker => hustler_input::dualsense::set_speaker(value.map(|v| v != 0.0)),
+        Target::DualSenseSpeakerGain => hustler_input::dualsense::set_speaker_gain(value.map(|v| v as f32)),
+        Target::DualSensePoliceRadio => hustler_input::dualsense::set_police_radio(value.map(|v| v != 0.0)),
+        Target::DualSensePs5Feel => hustler_input::dualsense::set_ps5_feel(value.map(|v| v != 0.0)),
+        Target::DualSenseTriggerRumble => {
+            hustler_input::dualsense::set_trigger_rumble(value.map(|v| v.round().clamp(0.0, 2.0) as u8))
+        }
         _ => {}
     }
 }
 
 pub(crate) fn wanted(target: Target) -> Option<f64> {
     state().as_ref()?.opts.iter().find(|o| o.def.target == target)?.value()
+}
+
+/// The frame-rate cap the title aims for, in frames a second (`frame_rate`); none: not chosen yet.
+pub(crate) fn frame_cap() -> Option<u32> {
+    wanted(Target::Field { at: 0x660, kind: Kind::U32 }).map(|v| v.round() as u32)
+}
+
+/// Steps `frame_rate` through its choices, to the next higher (positive) or lower (negative) one, and keeps the choice in the file at once.
+/// An error says why it cannot be changed (an environment variable, or no settings yet).
+pub(crate) fn step_frame_cap(direction: i32) -> Result<(), String> {
+    let (shown, def) = {
+        let guard = state();
+        let s = guard.as_ref().ok_or("there are no settings yet")?;
+        let o = s.opts.iter().find(|o| o.def.key == "frame_rate").ok_or("there is no frame-rate cap to step")?;
+        (o.value().or(o.own), o.def)
+    };
+    match next_choice(def, shown, direction) {
+        Some(next) => choose(def.key, Some(next)),
+        None => Ok(()),
+    }
+}
+
+/// Which of an option's choices comes next after `shown`, stepping up (positive) or down (negative); none: it is at the end, or nothing changes.
+fn next_choice(def: &Setting, shown: Option<f64>, direction: i32) -> Option<usize> {
+    let at = shown.and_then(|v| def.choices.iter().position(|c| (c.value - v).abs() < 1e-4));
+    let last = def.choices.len().saturating_sub(1) as i32;
+    let now = at.map_or(0, |i| i as i32);
+    let next = if direction < 0 { (now - 1).max(0) } else if direction > 0 { (now + 1).min(last) } else { now } as usize;
+    (at != Some(next)).then_some(next)
 }
 
 /// Whether one of the engine's effects of the screen stays.
@@ -311,7 +360,7 @@ pub(crate) fn shown() -> Vec<Shown> {
 /// This program has nothing for it to change (yet).
 fn idle(of: &Setting) -> bool {
     use Target::*;
-    let later = [FrameWarp, Sharpening, Sharpener, RayReconstruction, NeuralRendering, NeuralRenderingScale];
+    let later = [FrameWarp, Sharpening, Sharpener, NeuralRendering, NeuralRenderingScale];
     // (The engine makes all its pictures anew for `scaling_mode`, in the sizes they had: its own upscaler has the say, see `crate::scale`.)
     later.contains(&of.target) || ["sync_interval", "scaling_mode"].contains(&of.key)
 }
@@ -693,9 +742,8 @@ mod tests {
     fn the_log_names_what_cannot_be_done_yet() {
         let text = "reflex = on\nhdr = off\ndepth_of_field = off\nvignette = on\naim_vignette = off\nframe_generation = 2x\nframe_generator = dlss\nray_reconstruction = off\nframe_rate = 60\npanel_scale = 100%\n";
         let missing: Vec<_> = opts(text).iter().filter(|o| o.value().is_some() && idle(o.def)).map(|o| o.def.key).collect();
-        let mut want = vec!["reflex", "hdr", "frame_generation", "frame_generator", "ray_reconstruction"];
-        want.sort_by_key(|k| SETTINGS.iter().position(|s| s.key == *k));
-        assert_eq!(missing, want);
+        // (Reflex, HDR, frame generation, its generator and ray reconstruction are wired now.)
+        assert_eq!(missing, Vec::<&str>::new());
     }
 
     #[test]
@@ -829,10 +877,35 @@ mod tests {
     }
 
     #[test]
+    fn the_frame_cap_steps_through_all_its_choices() {
+        let def = setting("frame_rate");
+        let texts: Vec<_> = def.choices.iter().map(|c| c.text).collect();
+        assert_eq!(texts, ["20", "30", "40", "50", "60", "75", "90", "120", "144", "165", "240", "unlimited"]);
+        assert_eq!(next_choice(def, Some(120.0), 1), Some(8));
+        assert_eq!(next_choice(def, Some(240.0), 1), Some(11));
+        assert_eq!(next_choice(def, Some(1000.0), 1), None);
+        assert_eq!(next_choice(def, Some(20.0), -1), None);
+        assert_eq!(next_choice(def, Some(120.0), -1), Some(6));
+        assert_eq!(next_choice(def, Some(60.0), 1), Some(5));
+        assert_eq!(next_choice(def, Some(120.0), 0), None);
+    }
+
+    #[test]
     fn a_menu_has_only_what_does_something() {
         let hidden: Vec<_> = SETTINGS.iter().filter(|d| idle(d)).map(|d| d.key).collect();
-        let nothing = ["reflex", "upscaler", "ray_reconstruction", "neural_rendering", "frame_generation", "hdr", "sync_interval"];
+        let nothing = [
+            "upscaler_sharpening",
+            "upscaler_sharpener",
+            "neural_rendering",
+            "neural_rendering_scale",
+            "sync_interval",
+            "scaling_mode",
+        ];
         assert!(nothing.iter().all(|key| hidden.contains(key)) && !hidden.contains(&"dark_edges"), "{hidden:?}");
+        // (What the menu shows now does something: the DualSense page, tearing, Reflex, frame generation, HDR, ray reconstruction.)
+        for shown in ["ds_triggers", "ds_haptics", "allow_tearing", "reflex", "hdr", "frame_generation", "ray_reconstruction"] {
+            assert!(!hidden.contains(&shown), "{shown}");
+        }
         assert!(choose("no such thing", None).is_err());
     }
 }

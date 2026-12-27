@@ -312,7 +312,7 @@ unsafe extern "system" fn read_keyboards() {
     let keys = catch_unwind(AssertUnwindSafe(|| {
         // SAFETY: the engine's memory, which its own thread may read here.
         if let Some(strength) = unsafe { strength() } {
-            feedback::set_strength(strength);
+            feedback::set_feedback_strength(strength);
         }
         frame::next()
     }))

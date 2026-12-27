@@ -19,6 +19,8 @@ pub(super) struct Figures {
     pub(super) memory: Option<[u64; 2]>,
     /// Pipelines that are being made.
     pub(super) waiting: u64,
+    /// The frame-rate cap the player chose, in frames a second (`frame_rate`); none: not chosen, the engine's own.
+    pub(super) cap: Option<u32>,
 }
 
 /// Columns of the graph.
@@ -84,6 +86,13 @@ impl Figures {
             p.fill([MARGIN, y], [INSIDE, 0.25], LINE);
             p.fill([MARGIN, y], [INSIDE * part.clamp(0.0, 1.0), 0.25], colour);
         };
+        // F9's second page, with the keys that step it (`panels::message`).
+        let cap = match self.cap {
+            Some(fps) if fps >= 1000 => "unlimited   ([ / ])".to_owned(),
+            Some(fps) => format!("{fps} fps   ([ / ])"),
+            None => "default   ([ / ])".to_owned(),
+        };
+        line(&mut p, "frame cap", cap, TEXT);
         if let Some([hundredth, thousandth, longest]) = self.slow {
             for (what, t) in [("slowest 1%", hundredth), ("slowest 0.1%", thousandth), ("longest in a minute", longest)] {
                 line(&mut p, what, format!("{}   {}", rate(Some(t)), time(Some(t))), pace(t));
@@ -188,8 +197,9 @@ mod tests {
         f.processor = Some([41.6, 55.0]);
         f.memory = Some([13 << 30, 512 << 20]);
         f.waiting = 12;
+        f.cap = Some(120);
         let all = f.page(true);
-        for said in ["97%", "11.0 GB of 10.0 GB", "game 42%   all 55%", "game 13.0 GB   free 0.5 GB", "12"] {
+        for said in ["97%", "11.0 GB of 10.0 GB", "game 42%   all 55%", "game 13.0 GB   free 0.5 GB", "12", "120 fps   ([ / ])"] {
             assert!(all.text().contains(&said), "{said}: {:?}", all.text());
         }
         assert!(all.size[1] > few.size[1]);
@@ -197,6 +207,8 @@ mod tests {
         assert_eq!((colour("11.0 GB of 10.0 GB"), colour("game 13.0 GB   free 0.5 GB")), (Some(BAD), Some(WARN)));
         // Without a frame there are no numbers, and nothing is divided by nought.
         assert_eq!(Figures::default().page(false).text(), ["- fps", "- ms", "1% - fps"]);
-        Figures::default().page(true);
+        assert!(Figures::default().page(true).text().iter().any(|t| *t == "default   ([ / ])"));
+        f.cap = Some(1000);
+        assert!(f.page(true).text().iter().any(|t| *t == "unlimited   ([ / ])"));
     }
 }

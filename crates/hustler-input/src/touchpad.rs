@@ -20,6 +20,15 @@ use std::time::{Duration, Instant};
 use crate::pad::{DOWN, LEFT, RIGHT, UP};
 use crate::playstation::Sony;
 
+/// A capacitive contact on the pad, as Beer's map pan/pinch reads them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Finger {
+    pub(super) id: u8,
+    pub(super) at: [f32; 2],
+}
+
+pub(super) type Fingers = [Option<Finger>; 2];
+
 /// Touchpad surface dimensions in raw HID counts (`hid-playstation.c`).
 pub(super) const DS_WIDTH: u16 = 1920;
 pub(super) const DS_HEIGHT: u16 = 1080;
@@ -69,7 +78,30 @@ pub(super) fn parse_mode(raw: Option<&str>) -> TouchpadMode {
     TouchpadMode::Full
 }
 
+/// The menu's override (`ds_touchpad`): 0 none, 1 off, 2 on (full), 3 split.
+static OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Sets the touchpad gestures from the menu (`ds_touchpad`), at once. `None`
+/// returns to `LARP_DS_TOUCHPAD` and the default (`on`).
+pub(super) fn set_mode(mode: Option<TouchpadMode>) {
+    OVERRIDE.store(
+        match mode {
+            None => 0,
+            Some(TouchpadMode::Off) => 1,
+            Some(TouchpadMode::Full) => 2,
+            Some(TouchpadMode::Split) => 3,
+        },
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
 pub(super) fn mode() -> TouchpadMode {
+    match OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => return TouchpadMode::Off,
+        2 => return TouchpadMode::Full,
+        3 => return TouchpadMode::Split,
+        _ => {}
+    }
     static MODE: LazyLock<TouchpadMode> =
         LazyLock::new(|| parse_mode(std::env::var("LARP_DS_TOUCHPAD").ok().as_deref()));
     *MODE

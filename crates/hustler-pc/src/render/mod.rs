@@ -61,6 +61,7 @@ mod objects;
 mod on256;
 mod own;
 mod pace;
+mod passes;
 pub mod pictures;
 mod present;
 mod listing;
@@ -76,6 +77,7 @@ pub(crate) mod recorder;
 mod rectangles;
 pub(crate) mod records;
 pub(crate) mod resources;
+pub(crate) mod rr;
 mod sampler_places;
 mod samplers;
 mod sizes;
@@ -99,6 +101,11 @@ pub(crate) use files::Landing;
 pub(crate) use recorder::Recorder;
 pub use prepare::{compile_everything, only_compiles};
 pub use start::{Places, install};
+
+/// Whether presents may tear where the display allows it (`allow_tearing` in the settings; takes effect at once).
+pub(crate) fn set_allow_tearing(on: bool) {
+    screen::set_allow_tearing(on);
+}
 
 /// Makes the device this renderer draws with. An error says what the PC's cards lack. Call once, before anything else asks for a device.
 pub fn card() -> Result<(), String> {

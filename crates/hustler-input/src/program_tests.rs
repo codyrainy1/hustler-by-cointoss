@@ -220,11 +220,12 @@ fn everything_finds_its_place_in_the_program() {
     assert_eq!(changed(&program, base), []);
     let warnings = Warnings::default();
     tracing::subscriber::with_default(warnings.clone(), || {
+        crate::runtime::set(base, size);
         // SAFETY: the program is mapped at `base`, and none of it runs.
         unsafe {
             engine::install(base).unwrap();
-            playstation::install_hook(base, size);
-            haptics::install(base);
+            playstation::install_hook();
+            haptics::install();
             mouselook::install_asked(base);
             vehicle::install(base);
             native_actions::install(base);

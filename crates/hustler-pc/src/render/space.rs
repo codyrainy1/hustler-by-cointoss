@@ -40,9 +40,12 @@ use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, AtomicU64, A
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
+use windows::Win32::Foundation::HMODULE;
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::Win32::System::Memory::*;
+use windows::Win32::System::ProcessStatus::{EnumProcessModules, GetModuleFileNameExW};
+use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessMitigationPolicy, ProcessASLRPolicy};
 use windows::core::{HSTRING, Interface};
 
 use super::cached::Cached;
@@ -358,6 +361,12 @@ pub(super) fn buffer_desc(bytes: u64, flags: D3D12_RESOURCE_FLAGS) -> D3D12_RESO
     }
 }
 
+fn second_from(at: u64, bytes: u64) -> Second {
+    // (Reservations begin on granules.)
+    let granules = (bytes / GRANULE) as u32;
+    Second { from: at, granules, used: 0, of: HashMap::new(), at: HashMap::new(), free: HashMap::new() }
+}
+
 /// Takes a stretch of low addresses out of the process: nobody else is given them as long as it lives.
 fn second() -> Option<Second> {
     for bytes in SECOND {
@@ -369,12 +378,124 @@ fn second() -> Option<Second> {
         // SAFETY: a plain reservation; the parameters live for the call.
         let at = unsafe { VirtualAlloc2(None, None, bytes as usize, MEM_RESERVE | VIRTUAL_ALLOCATION_TYPE(MEM_TOP_DOWN), PAGE_NOACCESS.0, Some(&mut [parameter])) } as u64;
         if at != 0 {
-            // (Reservations begin on granules.)
-            let granules = (bytes / GRANULE) as u32;
-            return Some(Second { from: at, granules, used: 0, of: HashMap::new(), at: HashMap::new(), free: HashMap::new() });
+            return Some(second_from(at, bytes));
         }
     }
+    // Windows can refuse VirtualAlloc2's address requirements, or a policy (forced ASLR, overlays) can fill the
+    // upper part of the low 2 GiB. Look for ourselves for any free stretch below SHORT, highest first, and also
+    // accept a smaller stretch than the usual 128 MiB rather than refusing to start.
+    let mut free: Vec<(u64, u64)> = Vec::new();
+    let mut occupied: Vec<(u64, u64, u32)> = Vec::new();
+    let mut addr = 0x1_0000u64;
+    while addr < SHORT {
+        let mut info = MEMORY_BASIC_INFORMATION::default();
+        // SAFETY: a query about our own address space.
+        let got = unsafe { VirtualQuery(Some(addr as *const core::ffi::c_void), &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
+        if got == 0 {
+            break;
+        }
+        let base = info.BaseAddress as u64;
+        let size = info.RegionSize as u64;
+        let lo = base.max(0x1_0000);
+        let hi = base.saturating_add(size).min(SHORT);
+        if hi > lo {
+            if info.State == MEM_FREE {
+                free.push((lo, hi - lo));
+            } else {
+                occupied.push((lo, hi - lo, info.Type.0));
+            }
+        }
+        let next = base.saturating_add(size);
+        if next <= addr {
+            break;
+        }
+        addr = next;
+    }
+    let diag = low_diagnostics(&free, &occupied);
+    let mut probes: Vec<u64> = SECOND.to_vec();
+    probes.extend([96 << 20, 64 << 20, 48 << 20, 32 << 20, 16 << 20]);
+    for &bytes in &probes {
+        let mut regions = free.clone();
+        regions.sort_by_key(|&(base, _)| std::cmp::Reverse(base));
+        for &(lo, size) in &regions {
+            if size < bytes {
+                continue;
+            }
+            let start = (lo + size - bytes) & !0xFFFFu64;
+            if start < lo {
+                continue;
+            }
+            // SAFETY: a plain reservation at an address VirtualQuery just said is free. If somebody else takes
+            // it between the two calls the system refuses it and we try another.
+            let at = unsafe { VirtualAlloc(Some(start as *const core::ffi::c_void), bytes as usize, MEM_RESERVE, PAGE_NOACCESS) } as u64;
+            if at != 0 && at >= 0x1_0000 && at.saturating_add(bytes) <= SHORT {
+                if bytes < (128 << 20) {
+                    tracing::error!(mib = bytes >> 20, from = format!("{at:#x}"), why = %diag, "PC renderer: low addresses are too few for the renderer");
+                } else {
+                    tracing::info!(mib = bytes >> 20, from = format!("{at:#x}"), "PC renderer: low addresses taken from a free region after VirtualAlloc2 found none");
+                }
+                return Some(second_from(at, bytes));
+            }
+            if at != 0 {
+                // SAFETY: we just reserved this stretch and nothing was committed in it.
+                let _ = unsafe { VirtualFree(at as *mut core::ffi::c_void, 0, MEM_RELEASE) };
+            }
+        }
+    }
+    tracing::error!(why = %diag, "PC renderer: no low addresses are available for the renderer");
     None
+}
+
+/// What holds the low 2 GiB, for a log when Hustler cannot take a stretch of it.
+fn low_diagnostics(free: &[(u64, u64)], occupied: &[(u64, u64, u32)]) -> String {
+    let mut by_size = free.to_vec();
+    by_size.sort_by_key(|&(_, size)| std::cmp::Reverse(size));
+    let total: u64 = by_size.iter().map(|&(_, size)| size).sum();
+    let largest: Vec<String> = by_size.iter().take(8).map(|&(base, size)| format!("{base:#x}+{}MiB", size >> 20)).collect();
+    let mut by_occ = occupied.to_vec();
+    by_occ.sort_by_key(|&(_, size, _)| std::cmp::Reverse(size));
+    let taken: Vec<String> = by_occ
+        .iter()
+        .take(12)
+        .map(|&(base, size, ty)| {
+            let kind = match ty {
+                0x100_0000 => "image",
+                0x4_0000 => "mapped",
+                _ => "private",
+            };
+            format!("{base:#x}+{}MiB/{kind}", size >> 20)
+        })
+        .collect();
+    let mut modules: Vec<String> = Vec::new();
+    let mut aslr = 0u32;
+    // SAFETY: queries about our own process, modules and mitigation policy.
+    unsafe {
+        let h = GetCurrentProcess();
+        let mut list = [HMODULE(std::ptr::null_mut()); 1024];
+        let mut needed = 0u32;
+        if EnumProcessModules(h, list.as_mut_ptr(), (list.len() * size_of::<HMODULE>()) as u32, &mut needed).is_ok() {
+            let count = (needed as usize / size_of::<HMODULE>()).min(list.len());
+            for &module in &list[..count] {
+                let base = module.0 as usize as u64;
+                if base != 0 && base < SHORT {
+                    let mut name = [0u16; 260];
+                    let len = GetModuleFileNameExW(Some(h), Some(module), &mut name) as usize;
+                    let full = String::from_utf16_lossy(&name[..len.min(name.len())]);
+                    let short = full.rsplit('\\').next().unwrap_or(&full).to_owned();
+                    modules.push(format!("{short}@{base:#x}"));
+                }
+            }
+        }
+        let _ = GetProcessMitigationPolicy(h, ProcessASLRPolicy, (&raw mut aslr).cast(), size_of::<u32>());
+    }
+    format!(
+        "total_free={}MiB free_regions={} largest=[{}] occupied=[{}] modules_below_short=[{}] aslr={aslr:#x}",
+        total >> 20,
+        free.len(),
+        largest.join(", "),
+        taken.join(", "),
+        modules.join(", ")
+    )
 }
 
 impl Drop for Space {

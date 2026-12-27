@@ -77,7 +77,7 @@ extern "system" fn level(distance: f32, thresholds: *const f32, count: u32, scal
 
 /// How far each of three kinds of reflected light reaches, for each quality of it: four numbers a kind, of which the engine divides by the difference
 /// of the first two. For the finest quality, which neither console has, all of them are 1. It gets the middle one's.
-/// (Found by aqu1nex, Nerr and sov87: larp-rt-ultra; GPL-3.0.)
+/// (Found by aqu1nex, Nerr and sov87: VODKA, larp-rt-ultra; GPL-3.0.)
 mod reflections {
     pub(super) const TABLE: usize = 0x06B4_D760;
     const QUALITY: usize = 0x100;

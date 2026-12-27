@@ -13,6 +13,16 @@ members = [
     "crates/larp-pe",
     "crates/larp-tracy",
 ]
+# What ran this game before by standing in for a console. Nothing of it is compiled any more.
+exclude = [
+    "apps/larp",
+    "crates/larp-gpu",
+    "crates/larp-hle",
+    "crates/larp-pipeline",
+    "crates/larp-shader",
+    "crates/larp-ultrawide",
+]
+
 [workspace.package]
 version = "0.1.0"
 edition = "2024"

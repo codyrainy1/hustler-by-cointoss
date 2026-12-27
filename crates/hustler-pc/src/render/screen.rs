@@ -10,6 +10,7 @@
 //! The window is the engine's own ([`crate::system`] makes it); [`frames`] counts what it shows, and [`pictures`] of it are for whoever asks.
 use std::collections::BTreeMap;
 use std::mem::ManuallyDrop;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -148,7 +149,7 @@ impl Screen {
         let s = lock(&self.0);
         let chain = s.chain.as_ref().map_or("no window yet".into(), |c| {
             let white = if c.white > 0.0 { format!(", in HDR with white at {} nits", c.white) } else { String::new() };
-            format!("{}x{} of format {}{}{white}", c.size[0], c.size[1], c.format.0, if c.tears { ", not held by the screen's refresh" } else { "" })
+            format!("{}x{} of format {}{}{white}", c.size[0], c.size[1], c.format.0, if c.past_refresh() && allow_tearing() { ", not held by the screen's refresh" } else { "" })
         });
         format!(
             "screen: {} frames shown, {} with something laid over the picture ({chain}); {:.1} ms in that; {} lists; not shown: {:?}",
@@ -660,14 +661,28 @@ impl Chain {
     }
 
     fn present(&self) -> Result<(), String> {
-        let (interval, how) = match (wants_refresh(), self.past_refresh()) {
-            (true, _) => (1, DXGI_PRESENT(0)),
-            (false, true) => (0, DXGI_PRESENT_ALLOW_TEARING),
-            (false, false) => (0, DXGI_PRESENT(0)),
+        let (interval, how) = if wants_refresh() {
+            (1, DXGI_PRESENT(0))
+        } else if self.past_refresh() && allow_tearing() {
+            (0, DXGI_PRESENT_ALLOW_TEARING)
+        } else {
+            (0, DXGI_PRESENT(0))
         };
         // SAFETY: the window's own buffers, which nothing draws into now but what was sent.
         unsafe { self.swap.Present(interval, how) }.ok().map_err(err("a present"))
     }
+}
+
+/// Whether presents may go past the screen's refresh (`allow_tearing` in the settings, on unless the player turns it off; the chain is made for
+/// tearing whenever the display allows it, so that the switch takes effect at once).
+static ALLOW_TEARING: AtomicBool = AtomicBool::new(true);
+
+pub(crate) fn set_allow_tearing(on: bool) {
+    ALLOW_TEARING.store(on, Ordering::Relaxed);
+}
+
+fn allow_tearing() -> bool {
+    ALLOW_TEARING.load(Ordering::Relaxed)
 }
 
 fn on(name: &str) -> bool {

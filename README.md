@@ -2,17 +2,21 @@
 
 A modified build of **Hustler d137** (made by **CoinTosser**), repackaged and extended by **CoinToss**.
 
-This repository contains source code and build tools. The **Releases** page has a complete, ready-to-run package for each CPU type (Zen 5, Zen 4 and AVX2), with every runtime file needed to play **and the full source code inside the same ZIP**. You still need your own copy of the Xbox Series build 1.0.2.1 game files.
+This repository contains source code and build tools. The **Releases** page has a complete, ready-to-run package for each CPU type (Zen 5, Zen 4, Zen 3 and AVX2), with every runtime file needed to play **and the full source code inside the same ZIP**. You still need your own copy of the Xbox Series build 1.0.2.1 game files.
 
 ## What is added in this build
 
 - **DLSS** support with F10 / `settings.ini` options for Upscaler, Upscaler mode (Native / DLAA, Ultra Quality, Quality, Balanced, Performance, Ultra Performance), and DLSS preset (A–O, default E).
+- **DLSS Ray Reconstruction** (`ray_reconstruction = on` in `settings.ini` or F10 → Picture → Ray Reconstruction). Uses `nvngx_dlssd.dll` (included in `bin/dlss/`) with guides built from the engine's surfaces, camera and traced reflections. Works with the DLSS upscaler; set it before launching so the title's reflection spatial filter is turned off at startup.
+- **DualSense support ported from Beer 0.15.2** with its own F10 page and `[dualsense]` settings: haptics and gain, adaptive triggers and strength (0–100%), trigger rumble (Vibrate / Wall / Off), Adaptive Speed Limiter, lightbar, touchpad gestures, controller speaker and gain, radio calls through the speaker, and PS5 fine shake (engine/road haptics and pad shake). No effect on other controllers.
+- **Allow tearing** toggle in F10 → Picture (`allow_tearing`), applied live. On by default; when the display supports DXGI tearing, presents may tear instead of waiting for the screen's refresh. Off makes every present wait for the refresh.
+- **Frame-rate cap** choices 20 / 30 / 40 / 50 / 60 / 75 / 90 / 120 / 144 / 165 / 240 / unlimited in F10 → Picture (`frame_rate`). The F9 numbers page shows the current cap and `[` / `]` change it without opening F10.
 - **Skodar FrameGen** backend (`Frame generator = dlss` or `skodar`) using Streamline's proxy swap chain and device queue for DLSS frame generation.
 - **Frame generation** 2x / 3x / 4x (RTX 30 cards need the MFG Unlocker `winmm.dll`).
 - **NVIDIA Reflex** Off / On / Boost.
 - **HDR** option (requires Windows HDR to be enabled for the display).
 - **Resolution** selector in F10 (requires a restart).
-- F10 Picture settings for all of the above. **Upscaler mode, DLSS preset, Frame generation and NVIDIA Reflex switch live without restarting.** Upscaler on/off, Frame generator, HDR and Resolution take effect at the next start.
+- **F10 settings menu** for all of the above (Picture page and DualSense page). Upscaler mode, DLSS preset, Frame generation, NVIDIA Reflex, Allow tearing, Ray Reconstruction and all DualSense options apply live; Upscaler on/off, Frame generator, HDR and Resolution take effect at the next start.
 - `COMPILE-ALL.cmd` helper to precompile known pipelines into the user cache.
 - `FIX-STUTTER.cmd` one-click stutter fix (see below).
 - `NO-LOW-ADDRESSES-FIX.cmd` one-click fix for the `no low addresses` / `16 MiB of low addresses are too few` startup error (see below).
@@ -57,19 +61,22 @@ Get-ProcessMitigation -Name hustler.exe | Select-Object -ExpandProperty Aslr
 
 ## Which download should I pick?
 
-Each release is a **complete package** — download the ZIP that matches your CPU, extract it, and run `SETUP.cmd` once. Setup asks for your game folder, builds `bin\hustler.exe` from your own game copy, saves `game-dir.txt`, then starts the game. No separate DLL download or renaming is needed.
+The current build (December 26, 2026, with Ray Reconstruction, the full DualSense page, Allow tearing and the frame-rate cap) is the dated ZIP for your CPU. Each ZIP is a **complete package** — download it, extract it, and run `SETUP.cmd` once. Setup asks for your game folder, builds `bin\hustler.exe` from your own game copy, saves `game-dir.txt`, then starts the game. No separate DLL download or renaming is needed.
 
-| Release package | CPU | Notes |
+| Current package | CPU | Notes |
 | --- | --- | --- |
-| `hustler-by-cointoss-zen5.zip` | AMD Zen 5 — Ryzen 9000 series desktop, Ryzen AI 300 series mobile, EPYC Turin | `hustler_game.dll` compiled with `-C target-cpu=znver5`. Fastest choice for Zen 5 only. |
-| `hustler-by-cointoss-zen4.zip` | AMD Zen 4 — Ryzen 7000 series desktop and mobile, EPYC Genoa | `hustler_game.dll` compiled with `-C target-cpu=znver4`. Best choice for Ryzen 7000 (e.g. 7600, 7700X, 7800X3D, 7900X, 7950X3D). |
-| `hustler-by-cointoss-avx2.zip` | Intel Haswell (4th gen Core) and newer, AMD Zen 1–3 (Ryzen 1000–5000), or any CPU with AVX2 | `hustler_game.dll` compiled for `x86-64-v3` (AVX2, FMA, BMI1/2). **Pick this one if you are unsure.** |
+| `hustler-by-cointoss-zen5-2026-12-26.zip` | AMD Zen 5 — Ryzen 9000 series desktop, Ryzen AI 300 series mobile, EPYC Turin | `hustler_game.dll` compiled with `-C target-cpu=znver5`. Fastest choice for Zen 5 only. |
+| `hustler-by-cointoss-zen4-2026-12-26.zip` | AMD Zen 4 — Ryzen 7000 series desktop and mobile, EPYC Genoa | `hustler_game.dll` compiled with `-C target-cpu=znver4`. Best choice for Ryzen 7000 (e.g. 7600, 7700X, 7800X3D, 7900X, 7950X3D). |
+| `hustler-by-cointoss-zen3-2026-12-26.zip` | AMD Zen 3 — Ryzen 5000 series desktop and mobile (e.g. 5600, 5800X3D, 5950X), EPYC Milan | `hustler_game.dll` compiled with `-C target-cpu=znver3`. Best choice for Ryzen 5000. |
+| `hustler-by-cointoss-avx2-2026-12-26.zip` | Intel Haswell (4th gen Core) and newer, AMD Zen 1–2 (Ryzen 1000–3000), or any CPU with AVX2 | `hustler_game.dll` compiled for `x86-64-v3` (AVX2, FMA, BMI1/2). **Pick this one if you are unsure.** |
 
-**Do not use the Zen 5 or Zen 4 package on an older CPU** — its `hustler_game.dll` uses instructions older CPUs do not have and will crash. CPUs without AVX2 are not supported by these builds.
+The older `hustler-by-cointoss-zen5.zip`, `-zen4.zip` and `-avx2.zip` files are kept on the release unchanged (December 24 build); use the dated December 26 packages above for the latest features.
 
-The Zen 5 / Zen 4 / AVX2 choice only changes CPU code generation in `hustler_game.dll`; gameplay features are identical.
+**Do not use the Zen 5, Zen 4 or Zen 3 package on an older CPU** — its `hustler_game.dll` uses instructions older CPUs do not have and will crash. CPUs without AVX2 are not supported by these builds.
 
-Each ZIP contains everything needed to run **plus the full source tree**: `bin\hustler.exe`, `bin\hustler_builder.exe`, the matching `bin\hustler_game.dll`, `bin\render.pack`, `bin\render.pipelines`, `bin\D3D12\D3D12Core.dll`, `bin\streamline\` and `bin\dlss\` (Streamline/DLSS DLLs), `bin\winmm.dll` (MFG Unlocker), `SETUP.cmd`, `START.cmd`, `MAKE.cmd`, `COMPILE-ALL.cmd`, `FIX-STUTTER.cmd`, `NO-LOW-ADDRESSES-FIX.cmd`, `README.md`, `LICENSE`, `Cargo.toml`, `Cargo.lock`, `apps/`, `crates/`, `docs/`, `third-party/`, `tools/` and build config files.
+The Zen 5 / Zen 4 / Zen 3 / AVX2 choice only changes CPU code generation in `hustler_game.dll`; gameplay features are identical.
+
+Each ZIP contains everything needed to run **plus the full source tree**: `bin\hustler.exe`, `bin\hustler_builder.exe`, the matching `bin\hustler_game.dll`, `bin\render.pack`, `bin\render.pipelines`, `bin\D3D12\D3D12Core.dll`, `bin\streamline\` and `bin\dlss\` (Streamline/DLSS DLLs, including `nvngx_dlssd.dll` for Ray Reconstruction), `bin\winmm.dll` (MFG Unlocker), `SETUP.cmd`, `START.cmd`, `MAKE.cmd`, `COMPILE-ALL.cmd`, `FIX-STUTTER.cmd`, `NO-LOW-ADDRESSES-FIX.cmd`, `README.md`, `LICENSE`, `Cargo.toml`, `Cargo.lock`, `apps/`, `crates/`, `docs/`, `third-party/`, `tools/` and build config files.
 
 ## Setup
 
@@ -82,9 +89,13 @@ If you prefer the manual steps: run `MAKE.cmd` once, then `START.cmd`.
 
 ### F10 settings
 
-Open F10 in game → Picture page. Options include HDR, Upscaler, Upscaler mode, DLSS preset, Frame generation, Frame generator, NVIDIA Reflex, and Resolution. Upscaler mode, DLSS preset, Frame generation and Reflex apply immediately; Upscaler, Frame generator, HDR and Resolution take effect at the **next start**.
+Open F10 in game. The menu has pages for **Picture**, **DualSense**, **The engine's own**, and **Keys and mouse**.
 
-Settings are stored in `%LOCALAPPDATA%\Hustler\data\7952987A\settings.ini`.
+- **Picture**: HDR, Resolution, Upscaler, Upscaler mode, DLSS preset, Ray Reconstruction, Frame generation, Frame generator, NVIDIA Reflex, Frame-rate cap, Allow tearing, and the other picture options. Upscaler mode, DLSS preset, Frame generation, NVIDIA Reflex, Ray Reconstruction, Allow tearing and Frame-rate cap apply live; Upscaler on/off, Frame generator, HDR and Resolution take effect at the **next start**. Ray Reconstruction turns off the title's reflection spatial filter only at startup, so enable it before launching for full effect.
+- **DualSense**: haptics and gain, adaptive triggers and trigger strength, trigger rumble, speed limiter, lightbar, touchpad gestures, speaker and speaker gain, radio calls, and PS5 fine shake. All apply live.
+- **F9** cycles the numbers overlay; on its "everything" page the frame-rate cap is shown and `[` / `]` step it.
+
+Settings are stored in `%LOCALAPPDATA%\Hustler\data\7952987A\settings.ini` (DualSense options are in the `[dualsense]` section). The older `LARP_*` environment variables still work as startup defaults.
 
 ## Build from source
 
@@ -105,6 +116,9 @@ set RUSTFLAGS=-C target-cpu=znver5
 cargo build --release --locked -p hustler-game
 
 set RUSTFLAGS=-C target-cpu=znver4
+cargo build --release --locked -p hustler-game
+
+set RUSTFLAGS=-C target-cpu=znver3
 cargo build --release --locked -p hustler-game
 
 set RUSTFLAGS=-C target-cpu=x86-64-v3
@@ -131,5 +145,6 @@ cargo build --release --locked -p hustler-game
 
 - **Hustler** — made by **CoinTosser**; this is a modified copy of version d137. All credit for Hustler goes to CoinTosser.
 - Additional DLSS / HDR / Reflex / frame generation / F10 / Skodar work and this repackaging — **CoinToss**.
+- **DualSense** support adapts **Beer 0.15.2**; **Ray Reconstruction** guides adapt **Darner**'s native Hustler port (GPL-3.0-or-later).
 - Hustler builds on the work of upstream compatibility-layer projects and their contributors; source-file notices are kept for their authors.
 - Licence: **GPL-3.0-or-later**, see `LICENSE`.

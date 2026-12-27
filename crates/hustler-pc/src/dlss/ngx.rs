@@ -21,6 +21,7 @@ pub(crate) const PRESET_E: u32 = 5;
 
 const VERSION: u32 = 0x15;
 const SUPER_SAMPLING: i32 = 1;
+const RAY_RECONSTRUCTION: i32 = 13;
 
 const IS_HDR: i32 = 1 << 0;
 const MOTION_LOW_RES: i32 = 1 << 1;
@@ -90,6 +91,7 @@ struct Layout {
     set_u32: usize,
     set_i32: usize,
     set_f32: usize,
+    set_pointer: usize,
     set_resource: usize,
     get_u32: usize,
     get_i32: usize,
@@ -97,8 +99,8 @@ struct Layout {
 }
 
 const LAYOUTS: [Layout; 2] = [
-    Layout { set_u32: 4, set_i32: 3, set_f32: 6, set_resource: 1, get_u32: 12, get_i32: 11, get_f32: 14 },
-    Layout { set_u32: 3, set_i32: 4, set_f32: 1, set_resource: 6, get_u32: 11, get_i32: 12, get_f32: 9 },
+    Layout { set_u32: 4, set_i32: 3, set_f32: 6, set_pointer: 0, set_resource: 1, get_u32: 12, get_i32: 11, get_f32: 14 },
+    Layout { set_u32: 3, set_i32: 4, set_f32: 1, set_pointer: 7, set_resource: 6, get_u32: 11, get_i32: 12, get_f32: 9 },
 ];
 
 /// A map of the core's, destroyed at the end.
@@ -139,6 +141,11 @@ impl Map {
     fn set_f32(&self, name: &CStr, v: f32) {
         // SAFETY: as above.
         unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(*mut Params, *const i8, f32)>(self.at(self.layout.set_f32))(self.params, name.as_ptr(), v) };
+    }
+
+    fn set_pointer(&self, name: &CStr, v: *const c_void) {
+        // SAFETY: as above; the value is read when the library is called next, so it must outlive this call's caller.
+        unsafe { std::mem::transmute::<usize, unsafe extern "C" fn(*mut Params, *const i8, *const c_void)>(self.at(self.layout.set_pointer))(self.params, name.as_ptr(), v) };
     }
 
     fn set_resource(&self, name: &CStr, v: Option<&ID3D12Resource>) {
@@ -286,6 +293,21 @@ impl Ngx {
             let why = number(c"SuperSampling.FeatureInitResult").map_or("no reason given".into(), said);
             return Err(format!("this card has no DLSS ({why})"));
         }
+        // Ray Reconstruction is a second model (`nvngx_dlssd.dll`) beside the first. Without it, DLSS makes the picture its old way.
+        let rays = number(c"SuperSamplingDenoising.Available") == Some(1)
+            && number(c"SuperSamplingDenoising.NeedsUpdatedDriver").is_none_or(|v| v == 0)
+            && models.join("nvngx_dlssd.dll").is_file();
+        let why = if models.join("nvngx_dlssd.dll").is_file() {
+            format!(
+                "the driver says available: {:?}, needs a newer driver: {:?}, its answer: {:?}",
+                number(c"SuperSamplingDenoising.Available"),
+                number(c"SuperSamplingDenoising.NeedsUpdatedDriver"),
+                number(c"SuperSamplingDenoising.FeatureInitResult"),
+            )
+        } else {
+            format!("there is no {}", models.join("nvngx_dlssd.dll").display())
+        };
+        crate::render::rr::offered(rays, &why);
         drop(map);
         Ok(Ngx { allocate, destroy, make, evaluate, release, layout, calls: Mutex::new(()) })
     }
@@ -302,6 +324,7 @@ impl Ngx {
         render: [u32; 2],
         output: [u32; 2],
         preset: u32,
+        rays: bool,
     ) -> Result<Feature, String> {
         let _one = self.one_at_a_time();
         // SAFETY: the core's functions.
@@ -323,22 +346,43 @@ impl Ngx {
         map.set_i32(c"DLSS.Feature.Create.Flags", flags.iter().filter(|(on, _)| *on).map(|(_, flag)| flag).sum());
         map.set_i32(c"DLSS.Enable.Output.Subrects", 0);
         map.set_i32(c"FreeMemOnReleaseFeature", 1);
-        for name in [
-            c"DLSS.Hint.Render.Preset.DLAA",
-            c"DLSS.Hint.Render.Preset.Quality",
-            c"DLSS.Hint.Render.Preset.Balanced",
-            c"DLSS.Hint.Render.Preset.Performance",
-            c"DLSS.Hint.Render.Preset.UltraPerformance",
-        ] {
-            map.set_u32(name, preset);
+        if rays {
+            // (One model for all of it, roughness beside the way surfaces face, depth as the engine has it.)
+            map.set_i32(c"DLSS.Denoise.Mode", 1);
+            map.set_u32(c"DLSS.Roughness.Mode", 1);
+            map.set_u32(c"DLSS.Use.HW.Depth", 1);
+            for name in [
+                c"RayReconstruction.Hint.Render.Preset.DLAA",
+                c"RayReconstruction.Hint.Render.Preset.Quality",
+                c"RayReconstruction.Hint.Render.Preset.Balanced",
+                c"RayReconstruction.Hint.Render.Preset.Performance",
+                c"RayReconstruction.Hint.Render.Preset.UltraPerformance",
+                c"RayReconstruction.Hint.Render.Preset.UltraQuality",
+            ] {
+                map.set_u32(name, 0);
+            }
+        } else {
+            for name in [
+                c"DLSS.Hint.Render.Preset.DLAA",
+                c"DLSS.Hint.Render.Preset.Quality",
+                c"DLSS.Hint.Render.Preset.Balanced",
+                c"DLSS.Hint.Render.Preset.Performance",
+                c"DLSS.Hint.Render.Preset.UltraPerformance",
+            ] {
+                map.set_u32(name, preset);
+            }
         }
         let mut handle = std::ptr::null_mut();
         // SAFETY: an open list, a live map and a place for the answer.
-        let result = unsafe { (self.make)(list.as_raw(), SUPER_SAMPLING, map.params, &mut handle) };
+        let result = unsafe { (self.make)(list.as_raw(), if rays { RAY_RECONSTRUCTION } else { SUPER_SAMPLING }, map.params, &mut handle) };
         if !succeeded(result) || handle.is_null() {
-            return Err(format!("DLSS is not made for {render:?} to {output:?} ({})", said(result)));
+            return Err(format!(
+                "{} is not made for {render:?} to {output:?} ({})",
+                if rays { "Ray Reconstruction" } else { "DLSS" },
+                said(result)
+            ));
         }
-        Ok(Feature { ngx: self.clone(), handle, map, render, output, preset })
+        Ok(Feature { ngx: self.clone(), handle, map, render, output, preset, rays })
     }
 }
 
@@ -369,6 +413,15 @@ pub(crate) struct Picture<'a> {
     pub(crate) pre_exposure: f32,
     pub(crate) frame_ms: f32,
     pub(crate) reset: bool,
+    /// For Ray Reconstruction: the guide textures and the camera.
+    pub(crate) rays: Option<Rays<'a>>,
+}
+
+/// What Ray Reconstruction wants besides the picture.
+pub(crate) struct Rays<'a> {
+    pub(crate) guides: &'a [ID3D12Resource; 4],
+    pub(crate) of_world: [[f32; 4]; 4],
+    pub(crate) projection: [[f32; 4]; 4],
 }
 
 /// DLSS for one pair of sizes, with its memory of earlier pictures. It must not go before the card is through with the lists it is in.
@@ -379,6 +432,7 @@ pub(crate) struct Feature {
     pub(crate) render: [u32; 2],
     pub(crate) output: [u32; 2],
     pub(crate) preset: u32,
+    pub(crate) rays: bool,
 }
 
 // SAFETY: every call goes to the core one at a time, whichever thread makes it.
@@ -406,9 +460,22 @@ impl Feature {
         map.set_f32(c"DLSS.Pre.Exposure", of.pre_exposure);
         map.set_f32(c"DLSS.Exposure.Scale", 1.0);
         map.set_f32(c"FrameTimeDeltaInMsec", of.frame_ms);
+        if self.rays {
+            let guides = of.rays.as_ref().ok_or("Ray Reconstruction has no guides")?;
+            let names = [c"DLSS.Input.DiffuseAlbedo", c"DLSS.Input.SpecularAlbedo", c"GBuffer.Normals", c"DLSSD.SpecularHitDistance"];
+            for (name, guide) in names.iter().zip(guides.guides) {
+                map.set_resource(name, Some(guide));
+            }
+            map.set_resource(c"GBuffer.Roughness", None);
+            map.set_pointer(c"WorldToViewMatrix", guides.of_world.as_ptr().cast());
+            map.set_pointer(c"ViewToClipMatrix", guides.projection.as_ptr().cast());
+        }
         let read = [Some(of.colour), Some(of.depth), Some(of.motion), of.exposure];
         let turn = |there: bool| {
             let mut all: Vec<_> = read.iter().flatten().map(|r| barrier(r, D3D12_BARRIER_LAYOUT_SHADER_RESOURCE, D3D12_BARRIER_ACCESS_SHADER_RESOURCE, there)).collect();
+            if let Some(rays) = &of.rays {
+                all.extend(rays.guides.iter().map(|r| barrier(r, D3D12_BARRIER_LAYOUT_SHADER_RESOURCE, D3D12_BARRIER_ACCESS_SHADER_RESOURCE, there)));
+            }
             all.push(barrier(of.output, D3D12_BARRIER_LAYOUT_UNORDERED_ACCESS, D3D12_BARRIER_ACCESS_UNORDERED_ACCESS, there));
             let group = D3D12_BARRIER_GROUP {
                 Type: D3D12_BARRIER_TYPE_TEXTURE,
@@ -579,7 +646,7 @@ mod tests {
         ] {
             let depth = texture(&gpu, small, format, flags);
             let mut feature = None;
-            gpu.run(|list| feature = Some(ngx.feature(list, &of, small, large, PRESET_E).expect("a feature")));
+            gpu.run(|list| feature = Some(ngx.feature(list, &of, small, large, PRESET_E, false).expect("a feature")));
             let feature = feature.expect("a feature");
             for i in 0..8 {
                 let picture = Picture {
@@ -594,6 +661,7 @@ mod tests {
                     pre_exposure: 1.0,
                     frame_ms: 16.0,
                     reset: i == 0,
+                    rays: None,
                 };
                 gpu.run(|list| feature.evaluate(list, &picture).expect("a picture"));
             }

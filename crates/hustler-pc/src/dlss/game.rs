@@ -10,8 +10,8 @@ use std::time::Instant;
 use larp_game::settings::Target;
 
 use super::ffx::{self, Create, Dispatch};
-use super::ngx::{Feature, Ngx, PRESET_E, Picture};
-use crate::render::{self, Recorder};
+use super::ngx::{Feature, Ngx, PRESET_E, Picture, Rays};
+use crate::render::{self, Recorder, rr};
 use crate::streamline::{self, Scene};
 
 const ERROR: u32 = 1;
@@ -145,6 +145,14 @@ pub(crate) fn function(name: &str) -> Option<usize> {
 struct Context {
     of: Create,
     feature: Mutex<Option<Feature>>,
+    rays: Mutex<RaysState>,
+}
+
+/// The feature that takes the noise out of traced light, and which kind made the picture before this one.
+#[derive(Default)]
+struct RaysState {
+    feature: Option<Feature>,
+    last: Option<bool>,
 }
 
 fn lock<T>(of: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -197,7 +205,7 @@ extern "system" fn create(to: *mut *mut c_void, desc: *const u8, _memory: *const
     match unsafe { Create::read(desc) } {
         Ok(of) => {
             tracing::info!("DLSS: the game makes its upscaler: {of:?}");
-            let context = Box::new(Context { of, feature: Mutex::default() });
+            let context = Box::new(Context { of, feature: Mutex::default(), rays: Mutex::default() });
             // SAFETY: as above.
             unsafe { to.write(Box::into_raw(context).cast()) };
             ffx::OK
@@ -219,6 +227,7 @@ extern "system" fn destroy(at: *mut *mut c_void, _memory: *const c_void) -> u32 
     // SAFETY: as above; the engine is done with it.
     let context = unsafe { Box::from_raw(context.cast::<Context>()) };
     leave(context.feature.into_inner().unwrap_or_else(PoisonError::into_inner));
+    leave(context.rays.into_inner().unwrap_or_else(PoisonError::into_inner).feature);
     ffx::OK
 }
 
@@ -284,27 +293,98 @@ fn picture(r: &mut Recorder, context: &Context, of: &Dispatch) -> Result<(), Str
     let exposure = (of.exposure != 0).then(|| texture(of.exposure, false, "exposure")).transpose()?;
     let to = texture(of.output, true, "output")?;
     let mut feature = lock(&context.feature);
+    let mut rays = lock(&context.rays);
     static SAID: AtomicBool = AtomicBool::new(false);
     if !SAID.swap(true, Relaxed) {
         let formats = [&colour, &depth, &motion, &to].map(|t| t.format);
         tracing::info!("DLSS: the first picture: {of:?}; formats of colour, depth, motion and output: {formats:?}, exposure {:?}", exposure.as_ref().map(|t| t.format));
     }
     let preset = preset_now();
-    let fits = feature.as_ref().is_some_and(|f| f.render == of.render && f.output == output && f.preset == preset);
+    let previous = rays.last;
+    let fits = feature.as_ref().is_some_and(|f| f.render == of.render && f.output == output && f.preset == preset && !f.rays);
     if !fits {
         leave(feature.take());
+        rays.last = rays.last.filter(|made| *made);
     }
-    let textures: Vec<_> = [Some(&colour), Some(&depth), Some(&motion), exposure.as_ref(), Some(&to)].into_iter().flatten().cloned().collect();
+    let rays_fit = rays.feature.as_ref().is_some_and(|f| f.render == of.render && f.output == output);
+    if !rr::on() || !rays_fit {
+        leave(rays.feature.take());
+        rays.last = rays.last.filter(|made| !*made);
+    }
+    let found = if rr::on() {
+        rr::find(
+            &renderer,
+            &rr::Wanted {
+                render: of.render,
+                jitter: of.jitter,
+                depth: &depth,
+                vectors: &motion,
+                hdr: context.of.hdr,
+                vectors_at_output: context.of.full_size_motion,
+            },
+        )
+    } else {
+        None
+    };
+    let mut textures: Vec<_> = [Some(&colour), Some(&depth), Some(&motion), exposure.as_ref(), Some(&to)].into_iter().flatten().cloned().collect();
+    if let Some(found) = &found {
+        textures.extend(found.textures().cloned());
+    }
     let mut done = Ok(());
+    let mut reset_now = of.reset || !fits;
     // SAFETY: as above.
     let recorded = unsafe {
         r.aside(&textures, |list| {
             done = (|| {
+                if let Some(found) = &found {
+                    let made = (|| -> Result<(), String> {
+                        let guides = rr::guides(&renderer.device, list, found, of.render)?;
+                        if rays.feature.is_none() {
+                            rays.feature = Some(ngx.feature(list, &context.of, of.render, output, preset, true)?);
+                            tracing::info!("Ray Reconstruction: made for {:?} to {output:?}", of.render);
+                        }
+                        let made = rays.feature.as_ref().ok_or("it is not made")?;
+                        let reset = of.reset || !rays_fit || previous != Some(true);
+                        let picture = Picture {
+                            colour: &colour.resource,
+                            depth: &depth.resource,
+                            motion: &motion.resource,
+                            exposure: exposure.as_ref().map(|t| &t.resource),
+                            output: &to.resource,
+                            jitter: of.jitter,
+                            motion_scale: of.motion_scale,
+                            render: of.render,
+                            pre_exposure: of.pre_exposure,
+                            frame_ms: of.frame_ms,
+                            reset,
+                            rays: Some(Rays {
+                                guides: &guides,
+                                of_world: found.view.of_world(),
+                                projection: found.view.projection,
+                            }),
+                        };
+                        made.evaluate(list, &picture)?;
+                        reset_now = reset;
+                        Ok(())
+                    })();
+                    match made {
+                        Ok(()) => {
+                            rr::made();
+                            rays.last = Some(true);
+                            return Ok(());
+                        }
+                        Err(why) => {
+                            rr::refused(&why);
+                            rays.last = Some(false);
+                        }
+                    }
+                }
                 if feature.is_none() {
-                    *feature = Some(ngx.feature(list, &context.of, of.render, output, preset)?);
+                    *feature = Some(ngx.feature(list, &context.of, of.render, output, preset, false)?);
                     tracing::info!("DLSS: made for {:?} to {output:?} (preset {})", of.render, preset_letter(preset));
                 }
                 let feature = feature.as_ref().ok_or("it is not made")?;
+                let reset = of.reset || !fits || previous != Some(false);
                 let picture = Picture {
                     colour: &colour.resource,
                     depth: &depth.resource,
@@ -316,9 +396,15 @@ fn picture(r: &mut Recorder, context: &Context, of: &Dispatch) -> Result<(), Str
                     render: of.render,
                     pre_exposure: of.pre_exposure,
                     frame_ms: of.frame_ms,
-                    reset: of.reset || !fits,
+                    reset,
+                    rays: None,
                 };
                 feature.evaluate(list, &picture)?;
+                reset_now = reset;
+                rays.last = Some(false);
+                Ok(())
+            })();
+            if done.is_ok() {
                 let scene = Scene {
                     drawn: of.render,
                     jitter: of.jitter,
@@ -327,11 +413,10 @@ fn picture(r: &mut Recorder, context: &Context, of: &Dispatch) -> Result<(), Str
                     angle: of.angle,
                     depth_inverted: context.of.depth_inverted,
                     motion_jittered: context.of.jittered_motion,
-                    reset: picture.reset,
+                    reset: reset_now,
                 };
                 streamline::describe(list, &depth.resource, &motion.resource, &scene);
-                Ok(())
-            })();
+            }
         })
     };
     if recorded { done } else { Err("there is no list for it".into()) }

@@ -541,7 +541,8 @@ buffers are ours, three of them. HDR is the player's setting and changes the buf
 
 ### Panels
 
-`src/panels/`: how the game runs, in a corner of the picture (F9: how fast, all of it, off), and the player's settings (F10). Nothing of a panel is
+`src/panels/`: how the game runs, in a corner of the picture (F9: how fast, all of it, off; the page with all of it names the frame-rate cap, and
+`[` and `]` step it through `frame_rate`'s choices), and the player's settings (F10). Nothing of a panel is
 drawn by the card but the panel itself: a thread of ours works out what it says (`page.rs`), Windows' own drawing makes a picture of it in ordinary
 memory (`paint.rs`), and the present lays that over the frame, texel for texel, from memory the card reads directly. A panel is painted anew when
 something on it changes, the figures four times a second. While none is open, that is a look at one number a frame, and the thread sleeps.
@@ -616,6 +617,10 @@ may make the same one at once; the first in stays), and each of the engine's sha
 | `LARP_PC_SCALE=<0.2 to 1>` | how much of the output's width and height the title draws itself under its own upscaler (`scale.rs`). Its own is two thirds: 1706x960 for 2560x1440. 1 draws every pixel |
 | `LARP_VSYNC=1` | every present waits for the screen's refresh |
 | `LARP_NO_TEARING=1` | presents are left to the desktop, which shows them with the refresh |
+
+`allow_tearing` (menu, Picture; `render/screen.rs`) is the player's switch for presents that come after the screen's refresh: on, which is where it
+starts, they may tear (`DXGI_PRESENT_ALLOW_TEARING`); off, they wait for it. `LARP_VSYNC=1` and `LARP_NO_TEARING=1` still win over it, the latter
+by never making the swap chain for tearing in the first place.
 | `LARP_PERF_OVERLAY=simple`, `=full` | the figures (F9) are there from the start |
 | `LARP_ANISO=<0 to 16>`, `LARP_ANISO_ALL=1` | samples for surfaces seen at a slant (16); also for samplers that only mix two levels |
 | `LARP_PC_RENDER_WAIT=0` | a draw whose pipeline is not made yet is left out instead of waiting up to 5 s |

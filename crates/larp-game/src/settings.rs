@@ -91,6 +91,37 @@ pub enum Target {
     /// Which top corner the F9 performance overlay sits in
     /// (`larp_gpu::overlay::ask_panel_side`): 0 left, 1 right.
     PanelSide,
+    /// Present pictures without waiting for the screen's refresh where the
+    /// display allows tearing (DXGI tearing): 0 off, 1 on (default; same as
+    /// `LARP_VSYNC=1` holds the refresh instead).
+    AllowTearing,
+    /// Forward the title's PS5 adaptive-trigger effects, the R2 vehicle
+    /// notch and PS5 rumble curve to a PlayStation pad: 0 off, 1 on.
+    DualSenseTriggers,
+    /// Percent the adaptive-trigger effects are scaled by: 0 (off, released)
+    /// to 100 (the title's own strength).
+    DualSenseTriggerStrength,
+    /// The PS5's Adaptive Speed Limiter on a DualSense (hold R2 at the notch
+    /// to keep to the road's speed): 0 off, 1 on, with the R2 notch.
+    DualSenseSpeedLimiter,
+    /// Play the title's haptic sounds on the DualSense's actuators: 0 off, 1 on.
+    DualSenseHaptics,
+    /// Loudness of the DualSense haptics in dB: -24 to 24 (default 8).
+    DualSenseHapticsGain,
+    /// Show the title's lightbar colours on the DualSense: 0 off (dark), 1 on.
+    DualSenseLightbar,
+    /// Touchpad gestures on a DualSense: 0 off, 1 D-pad swipes, 2 split clicks.
+    DualSenseTouchpad,
+    /// Play the title's "Pad" group (route 6) sounds on the DualSense's own speaker: 0 off, 1 on.
+    DualSenseSpeaker,
+    /// Loudness of the DualSense speaker in dB: -24 to 24 (default 0).
+    DualSenseSpeakerGain,
+    /// Route the title's police radio to the DualSense's speaker: 0 off, 1 on.
+    DualSensePoliceRadio,
+    /// The PS5 build's finer engine and road shake on DualSense: 0 off, 1 on.
+    DualSensePs5Feel,
+    /// How trigger rumble reaches the DualSense: 0 vibrate (0x26), 1 wall (0x21), 2 off.
+    DualSenseTriggerRumble,
 }
 
 impl Target {
@@ -120,6 +151,19 @@ impl Target {
             Target::Hdr => Some("off"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity | Target::PanelScale => Some("100%"),
             Target::PanelSide => Some("right"),
+            Target::AllowTearing
+            | Target::DualSenseTriggers
+            | Target::DualSenseSpeedLimiter
+            | Target::DualSenseHaptics
+            | Target::DualSenseLightbar
+            | Target::DualSenseTouchpad
+            | Target::DualSenseSpeaker
+            | Target::DualSensePoliceRadio
+            | Target::DualSensePs5Feel => Some("on"),
+            Target::DualSenseTriggerStrength => Some("100%"),
+            Target::DualSenseHapticsGain => Some("0 dB"),
+            Target::DualSenseSpeakerGain => Some("0 dB"),
+            Target::DualSenseTriggerRumble => Some("vibrate"),
         }
     }
 
@@ -149,7 +193,20 @@ impl Target {
             | Target::CrowdDensity
             | Target::TrafficDensity
             | Target::PanelScale
-            | Target::PanelSide => false,
+            | Target::PanelSide
+            | Target::AllowTearing
+            | Target::DualSenseTriggers
+            | Target::DualSenseTriggerStrength
+            | Target::DualSenseSpeedLimiter
+            | Target::DualSenseHaptics
+            | Target::DualSenseHapticsGain
+            | Target::DualSenseLightbar
+            | Target::DualSenseTouchpad
+            | Target::DualSenseSpeaker
+            | Target::DualSenseSpeakerGain
+            | Target::DualSensePoliceRadio
+            | Target::DualSensePs5Feel
+            | Target::DualSenseTriggerRumble => false,
         }
     }
 }
@@ -268,6 +325,9 @@ pub enum Page {
     Picture,
     /// Fields the title reads whose effect on this host is not known.
     Untested,
+    /// Settings for a PlayStation DualSense controller (haptics, triggers,
+    /// lightbar, touchpad).
+    DualSense,
 }
 
 /// One value offered: its text in the file and the menu, and the number
@@ -361,6 +421,26 @@ const PANEL_SCALES: &[Choice] = &[
 
 /// The F9 overlay's corner.
 const PANEL_SIDES: &[Choice] = &[c("left", 0.0), c("right", 1.0)];
+const TRIGGER_STRENGTHS: &[Choice] = &[
+    c("0%", 0.0),
+    c("25%", 25.0),
+    c("50%", 50.0),
+    c("75%", 75.0),
+    c("100%", 100.0),
+];
+const HAPTICS_GAINS: &[Choice] = &[
+    c("-12 dB", -12.0),
+    c("-8 dB", -8.0),
+    c("-4 dB", -4.0),
+    c("0 dB", 0.0),
+    c("4 dB", 4.0),
+    c("8 dB", 8.0),
+    c("12 dB", 12.0),
+];
+const TOUCHPAD_MODES: &[Choice] = &[c("off", 0.0), c("on", 1.0), c("split", 2.0)];
+
+/// How trigger rumble reaches the DualSense: vibration zones, a rigid wall, or not at all.
+const TRIGGER_RUMBLE_MODES: &[Choice] = &[c("vibrate", 0.0), c("wall", 1.0), c("off", 2.0)];
 
 const DENSITY_SCALE: &[Choice] = &[
     c("0%", 0.0),
@@ -445,8 +525,22 @@ pub const SETTINGS: &[Setting] = &[
         // every apply.
         target: field(0x660, Kind::U32),
         // (Hustler, 12-12: up to 240 in the menu too, for frame generation's headroom; the launch's
-        // LARP_FRAME_RATE already took any value. Added after the console's four, which keep their places.)
-        choices: &[c("20", 20.0), c("30", 30.0), c("40", 40.0), c("60", 60.0), c("120", 120.0), c("144", 144.0), c("240", 240.0)],
+        // LARP_FRAME_RATE already took any value. Added after the console's four, which keep their places.
+        // 12-26: the rest of the list is Beer's, which shares the title's field: 50, 75, 90, 165 and unlimited (1000).)
+        choices: &[
+            c("20", 20.0),
+            c("30", 30.0),
+            c("40", 40.0),
+            c("50", 50.0),
+            c("60", 60.0),
+            c("75", 75.0),
+            c("90", 90.0),
+            c("120", 120.0),
+            c("144", 144.0),
+            c("165", 165.0),
+            c("240", 240.0),
+            c("unlimited", 1000.0),
+        ],
         when: When::Now,
         env: Some("LARP_FRAME_RATE"),
     },
@@ -837,6 +931,136 @@ pub const SETTINGS: &[Setting] = &[
         choices: PANEL_SIDES,
         when: When::Now,
         env: Some("LARP_HUD_SIDE"),
+    },
+    Setting {
+        key: "allow_tearing",
+        page: Page::Picture,
+        label: "Allow tearing",
+        about: "Show each frame as soon as it is ready, letting the picture tear, when the display allows DXGI tearing (default). Off makes every present wait for the screen's refresh instead.",
+        target: Target::AllowTearing,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "ds_haptics",
+        page: Page::DualSense,
+        label: "DualSense haptics",
+        about: "Play the title's fine vibration on a PlayStation DualSense controller. No effect on other controllers.",
+        target: Target::DualSenseHaptics,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "ds_haptics_gain",
+        page: Page::DualSense,
+        label: "DualSense haptics gain",
+        about: "Loudness of the DualSense vibration in dB. 0 dB is the title's mix unchanged (the PS5 feel default).",
+        target: Target::DualSenseHapticsGain,
+        choices: HAPTICS_GAINS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "ds_triggers",
+        page: Page::DualSense,
+        label: "DualSense adaptive triggers",
+        about: "Send the title's PS5 adaptive-trigger effects, the R2 vehicle notch and PS5 rumble curve to a DualSense. No effect on other controllers.",
+        target: Target::DualSenseTriggers,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "ds_trigger_strength",
+        page: Page::DualSense,
+        label: "DualSense trigger strength",
+        about: "How strongly the adaptive triggers resist and vibrate, in percent. 0 turns them off and releases the triggers; 100 is the title's own strength.",
+        target: Target::DualSenseTriggerStrength,
+        choices: TRIGGER_STRENGTHS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "ds_speed_limiter",
+        page: Page::DualSense,
+        label: "DualSense speed limiter",
+        about: "The PS5's Adaptive Speed Limiter: hold R2 at the resistance notch and the car keeps to the road's speed limit; push past it for full throttle. Off also drops the R2 notch. No effect on other controllers.",
+        target: Target::DualSenseSpeedLimiter,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "ds_lightbar",
+        page: Page::DualSense,
+        label: "DualSense lightbar",
+        about: "Light the DualSense's lightbar with the title's PlayStation colours. Off keeps it dark.",
+        target: Target::DualSenseLightbar,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "ds_touchpad",
+        page: Page::DualSense,
+        label: "DualSense touchpad gestures",
+        about: "On: swipe the touchpad as a D-pad in play. Split: also click the right half for Select/Menu. Off: touches are ignored (the click still works as Back/View).",
+        target: Target::DualSenseTouchpad,
+        choices: TOUCHPAD_MODES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "ds_speaker",
+        page: Page::DualSense,
+        label: "DualSense speaker",
+        about: "Play the title's Pad sounds (the controller speaker group) on the DualSense's own speaker. No effect on other controllers.",
+        target: Target::DualSenseSpeaker,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "ds_speaker_gain",
+        page: Page::DualSense,
+        label: "DualSense speaker gain",
+        about: "Loudness of the DualSense speaker in dB. 0 dB is unchanged.",
+        target: Target::DualSenseSpeakerGain,
+        choices: HAPTICS_GAINS,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "ds_police_radio",
+        page: Page::DualSense,
+        label: "DualSense radio calls",
+        about: "Play the title's police radio through the DualSense speaker instead of the main output.",
+        target: Target::DualSensePoliceRadio,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "ds_ps5_feel",
+        page: Page::DualSense,
+        label: "DualSense fine shake",
+        about: "Finer engine and road shake on DualSense: the PS5's haptics gain, engine haptics and pad-shake motor levels. No effect on other controllers.",
+        target: Target::DualSensePs5Feel,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "ds_trigger_rumble",
+        page: Page::DualSense,
+        label: "DualSense trigger rumble",
+        about: "How the title's trigger rumble reaches the DualSense triggers: Vibrate (0x26), Wall (a rigid 0x21 resistance) or Off.",
+        target: Target::DualSenseTriggerRumble,
+        choices: TRIGGER_RUMBLE_MODES,
+        when: When::Now,
+        env: None,
     },
     untested("desired_fps", "Desired frame rate", "A frame rate the title keeps beside the cap; no reader of it was found.", 0x49c, Kind::U32, &[c("30", 30.0), c("40", 40.0), c("60", 60.0)], When::Now),
     untested("directional_shadow_quality", "Sun shadow quality", "Quality of the sun's shadows.", 0x4a0, Kind::I32, QUALITY, When::Reset),

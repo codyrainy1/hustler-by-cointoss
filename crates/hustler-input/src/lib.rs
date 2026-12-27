@@ -8,8 +8,10 @@
 //!
 //! No reading waits: whatever can take time (a pad that has gone, motors, looking for new pads) is a thread's of its own.
 
+mod band;
 mod engine;
 mod feedback;
+mod feel;
 mod frame;
 mod haptics;
 mod joined;
@@ -20,6 +22,7 @@ mod mouselook;
 mod native_actions;
 pub mod pad;
 mod playstation;
+mod ps5_drive;
 #[cfg(test)]
 mod program_tests;
 mod prompts;
@@ -38,6 +41,101 @@ use larp_loader::LoadedImage;
 use feedback::Feedback;
 // For a panel that shows and changes the settings in `bindings.ini`, as the rest of [`mnk`]'s public half is.
 pub use vehicle::{AutoCenterMode, auto_center_hook_active};
+
+/// Settings for a PlayStation DualSense controller, from the menu (`ds_*` in `settings.ini`). Each takes the chosen value, or `None` to return to
+/// its environment variable (`LARP_DS_*`) and the default; a change counts at once, while the game runs.
+pub mod dualsense {
+    /// `ds_triggers`: send the title's PS5 adaptive-trigger effects, the R2 vehicle notch and the PS5 rumble curve to a DualSense.
+    pub fn set_triggers(on: Option<bool>) {
+        super::playstation::set_triggers(on);
+    }
+
+    /// `ds_trigger_strength`: percent the trigger effects are scaled by: 0 releases the triggers, 100 is the title's own strength.
+    pub fn set_trigger_strength(percent: Option<u8>) {
+        super::playstation::set_trigger_strength(percent);
+    }
+
+    /// `ds_speed_limiter`: the PS5's Adaptive Speed Limiter on a DualSense (hold R2 at the notch to keep to the road's speed limit).
+    pub fn set_speed_limiter(on: Option<bool>) {
+        super::playstation::set_speed_limiter(on);
+    }
+
+    /// `ds_haptics`: play the title's haptic sounds on the DualSense's actuators.
+    pub fn set_haptics(on: Option<bool>) {
+        super::haptics::set_enabled(on);
+    }
+
+    /// `ds_haptics_gain`: loudness of the haptics in dB on top of the title's mix.
+    pub fn set_haptics_gain(db: Option<f32>) {
+        super::haptics::set_gain_db(db);
+    }
+
+    /// `ds_lightbar`: show the title's lightbar colours (off keeps the lightbar dark).
+    pub fn set_lightbar(on: Option<bool>) {
+        super::playstation::set_lightbar(on);
+    }
+
+    /// `ds_touchpad`: 0 off, 1 on (D-pad swipes), 2 split (also right-half click as Menu).
+    pub fn set_touchpad(mode: Option<u8>) {
+        use super::touchpad::TouchpadMode;
+        super::touchpad::set_mode(mode.map(|m| match m {
+            0 => TouchpadMode::Off,
+            2 => TouchpadMode::Split,
+            _ => TouchpadMode::Full,
+        }));
+    }
+
+    /// `ds_speaker`: play the title's route-6 "Pad" sounds on the DualSense's own speaker.
+    pub fn set_speaker(on: Option<bool>) {
+        super::haptics::set_speaker(on);
+    }
+
+    /// `ds_speaker_gain`: loudness of the pad speaker in dB on top of the title's mix.
+    pub fn set_speaker_gain(db: Option<f32>) {
+        super::haptics::set_speaker_gain_db(db);
+    }
+
+    /// `ds_police_radio`: route the PS5 police radio to the controller (speaker when on, else the main output).
+    pub fn set_police_radio(on: Option<bool>) {
+        super::haptics::set_radio(on);
+    }
+
+    /// `ds_ps5_feel`: the PS5 build's finer engine and road shake on DualSense (0 dB haptics gain, PS5 engine haptics and pad shake).
+    pub fn set_ps5_feel(on: Option<bool>) {
+        super::feel::set_enabled(on);
+    }
+
+    /// `ds_trigger_rumble`: 0 vibrate (0x26), 1 wall (0x21), 2 off.
+    pub fn set_trigger_rumble(mode: Option<u8>) {
+        super::playstation::set_trigger_rumble(mode);
+    }
+}
+
+/// The main program's mapped image, as the loader told us before the game runs (Beer reads the same two values from its runtime).
+pub(crate) mod runtime {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    static BASE: AtomicUsize = AtomicUsize::new(0);
+    static SIZE: AtomicUsize = AtomicUsize::new(0);
+
+    pub(crate) fn set(base: usize, size: usize) {
+        BASE.store(base, Ordering::Release);
+        SIZE.store(size, Ordering::Release);
+    }
+
+    pub(crate) fn main_image() -> Option<usize> {
+        let base = BASE.load(Ordering::Acquire);
+        (base != 0).then_some(base)
+    }
+
+    pub(crate) fn image_size(base: usize) -> usize {
+        if base == BASE.load(Ordering::Acquire) {
+            SIZE.load(Ordering::Acquire)
+        } else {
+            0
+        }
+    }
+}
 
 /// The one build of the game that this is made for (BLAKE3).
 const BUILD: &str = "b99f876b74d4a77f03af5f878223b27bd647b5c35a79d5decd9f716504239e93";
@@ -84,11 +182,13 @@ pub unsafe fn install(base: usize, host: Host) -> Result<(), String> {
     frame::begin(script::load());
     xinput::start();
     rumble::start();
+    let size = image.info().size_of_image as usize;
+    runtime::set(base, size);
     // SAFETY: the caller's promise; each compares the program's code before it changes any.
     unsafe {
         prompts::install(&image);
-        playstation::install_hook(base, image.info().size_of_image as usize);
-        haptics::install(base);
+        playstation::install_hook();
+        haptics::install();
         mouselook::install_asked(base);
         vehicle::install(base);
         native_actions::install(base);

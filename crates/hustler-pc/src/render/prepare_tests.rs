@@ -19,12 +19,12 @@ fn nothing_is_missing_only_for_what_was_looked_at() {
     };
     let (pack, list, kept) = (file("render.pack", 100), file("render.pipelines", 50), file(compiled::LIST, 64 + 48));
     let from = |program: &str, head: &[u8]| Ready::new(&folder, Path::new(program), head, &[pack.clone(), list.clone(), folder.join("not there")]);
-    let ready = |head: &[u8]| from(r"D:\Games\VI\hustler.exe", head);
+    let ready = |head: &[u8]| from(r"D:\Games\VI\larp.exe", head);
     assert!(!ready(b"a card").is(), "nobody looked yet");
     ready(b"a card").say(None).unwrap();
     assert!(ready(b"a card").is() && !ready(b"another driver").is());
     // Windows keeps its half for one path, however that is written.
-    assert!(from(r"d:\games\vi\HUSTLER.exe", b"a card").is() && !from(r"D:\Games\Other\hustler.exe", b"a card").is());
+    assert!(from(r"d:\games\vi\LARP.exe", b"a card").is() && !from(r"D:\Games\Other\larp.exe", b"a card").is());
     // More is kept than then: that is as good. Less: somebody deleted it.
     file(compiled::LIST, 64 + 2 * 48);
     assert!(ready(b"a card").is());

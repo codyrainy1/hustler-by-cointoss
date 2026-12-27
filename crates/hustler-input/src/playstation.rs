@@ -4,8 +4,8 @@
 //! Input, DS4Windows) XInput never lists them. Reports can be USB or
 //! Bluetooth. A scan thread looks for new pads every [`SCAN`]; each pad has a
 //! reader thread that keeps its latest state until the pad goes away, and
-//! sends the pad the motor speeds the title last asked for. How the pads read
-//! here go together with XInput's is [`crate::joined`]'s.
+//! sends the pad the motor speeds the title last asked for. By default XInput
+//! has priority over HID, since a remapper can present the same pad twice.
 //!
 //! Unset, `LARP_DS_TRIGGERS` defaults to on when a PlayStation controller is
 //! detected (forwarding the title's PS5 adaptive-trigger effects, light bar, R2
@@ -16,7 +16,7 @@
 //! FrancescoGelosoEterea/VIscosity, commit d8db7a0 (`gameinput/hid.rs`, by
 //! marquezini), GPL-3.0 like this crate. Its report layouts are the ones
 //! Linux's `hid-playstation` and `hid-sony` drivers read and write. This
-//! reader opens Sony's pads only.
+//! reader opens Sony's pads only; other HID pads are [`super::generic`]'s.
 
 use crate::pad::{
     A, B, DOWN, LEFT, LEFT_SHOULDER, LEFT_STICK, MENU, PadState, RIGHT, RIGHT_SHOULDER,
@@ -41,7 +41,7 @@ impl Sony {
         match (vendor, product) {
             // Both revisions, and the wireless adapter.
             (SONY, 0x05C4 | 0x09CC | DONGLE) => Some(Sony::DualShock4),
-            // DualSense and DualSense Edge.
+            // DualSense and DualSense Edge (PSVR2 Sense 0x0E45 / 0x0E46 are explicitly excluded).
             (SONY, 0x0CE6 | 0x0DF2) => Some(Sony::DualSense),
             _ => None,
         }
@@ -49,6 +49,7 @@ impl Sony {
 
     /// The calibration feature report: asking for it switches a pad on
     /// Bluetooth from its short reports to the full ones.
+    #[cfg(windows)]
     fn full_reports_feature(self) -> u8 {
         match self {
             Sony::DualShock4 => 0x02,
@@ -58,6 +59,7 @@ impl Sony {
 
     /// The feature report with the pad's Bluetooth address at 1..7: the
     /// DualSense's on both transports, the DualShock 4's over USB only.
+    #[cfg(windows)]
     fn pairing_feature(self) -> u8 {
         match self {
             Sony::DualShock4 => 0x12,
@@ -65,6 +67,7 @@ impl Sony {
         }
     }
 
+    #[cfg(windows)]
     fn name(self) -> &'static str {
         match self {
             Sony::DualShock4 => "DualShock 4",
@@ -142,11 +145,46 @@ fn parse_trigger_setting(raw: Option<&str>) -> TriggerSetting {
     }
 }
 
+static LIVE_TRIGGERS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+
+/// The pad's effects are one state for the whole program and tests run side by side: switching the triggers clears
+/// them, so it waits for a test that has set some and reads them back.
+#[cfg(test)]
+static EFFECTS_IN_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(windows)]
+pub(crate) fn set_adaptive_triggers(on: bool) {
+    #[cfg(test)]
+    let _effects = EFFECTS_IN_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    LIVE_TRIGGERS.store(u8::from(on), std::sync::atomic::Ordering::Release);
+    if !on { clear_effects(); }
+    sync_active_hooks();
+}
+
 fn trigger_setting() -> TriggerSetting {
+    match LIVE_TRIGGERS.load(std::sync::atomic::Ordering::Acquire) {
+        0 => return TriggerSetting::Off,
+        1 => return TriggerSetting::Auto,
+        _ => {}
+    }
     static SETTING: std::sync::LazyLock<TriggerSetting> = std::sync::LazyLock::new(|| {
         parse_trigger_setting(std::env::var("LARP_DS_TRIGGERS").ok().as_deref())
     });
     *SETTING
+}
+
+/// Trimmed boolean flag parser (`1`/`on`/`true`/`yes`).
+pub(super) fn parse_flag(raw: Option<&str>) -> bool {
+    raw.map(str::trim).is_some_and(|v| {
+        v == "1"
+            || v.eq_ignore_ascii_case("on")
+            || v.eq_ignore_ascii_case("true")
+            || v.eq_ignore_ascii_case("yes")
+    })
+}
+
+pub(super) fn env_flag(name: &str) -> bool {
+    parse_flag(std::env::var(name).ok().as_deref())
 }
 
 /// Whether a PlayStation pad is currently connected (initialized from
@@ -164,15 +202,22 @@ static RELEASING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// mode when `LARP_DUALSENSE=0`.
 pub(super) fn hooks_enabled() -> bool {
     match trigger_setting() {
-        TriggerSetting::Off => false,
         TriggerSetting::ForceOn | TriggerSetting::Test | TriggerSetting::Demo => true,
-        TriggerSetting::Auto => mode() != Mode::Off,
+        TriggerSetting::Off | TriggerSetting::Auto => {
+            #[cfg(windows)]
+            {
+                mode() != Mode::Off
+            }
+            #[cfg(not(windows))]
+            {
+                false
+            }
+        }
     }
 }
 
 /// `LARP_DS_TRIGGERS=0`: disable adaptive triggers, title light bar, R2 notch and PS5 rumble curve.
-/// `LARP_DS_TRIGGERS=1`: forward the title's DualSense effects & trigger rumble (default when a PlayStation controller is
-/// connected, including pads connected after launch).
+/// `LARP_DS_TRIGGERS=1`: forward the title's DualSense effects & trigger rumble (default when a PlayStation controller is connected, including pads connected after launch).
 /// `LARP_DS_TRIGGERS=2`: fixed strong feedback test on both triggers.
 /// `LARP_DS_TRIGGERS=3`: the title's PlayStation preset demo (left = brake curve, right = rifle break).
 pub(super) fn enabled() -> bool {
@@ -180,18 +225,44 @@ pub(super) fn enabled() -> bool {
     match trigger_setting() {
         TriggerSetting::Off => false,
         TriggerSetting::ForceOn | TriggerSetting::Test | TriggerSetting::Demo => true,
-        TriggerSetting::Auto => mode() != Mode::Off && CONNECTED_NOW.load(Ordering::Acquire),
+        TriggerSetting::Auto => {
+            #[cfg(windows)]
+            {
+                mode() != Mode::Off && CONNECTED_NOW.load(Ordering::Acquire)
+            }
+            #[cfg(not(windows))]
+            {
+                false
+            }
+        }
     }
 }
 
+/// Whether a PlayStation pad is open now, without listing HID devices.
+pub(super) fn connected() -> bool {
+    #[cfg(windows)]
+    {
+        mode() != Mode::Off && CONNECTED_NOW.load(std::sync::atomic::Ordering::Acquire)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+#[cfg(windows)]
 fn sync_active_hooks() {
     let active = enabled();
-    larp_loader::vehicle_notch::set_active(active);
+    // The bump of R2 goes with the speed limiter: without it, it is only in the way.
+    larp_loader::vehicle_notch::set_active(active && super::ps5_drive::wanted());
     larp_loader::ps5_rumble::set_active(active);
 }
 
 pub(super) fn clear_triggers() {
     *HOOKED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Triggers::default();
+    *LEVELS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner) = Triggers::default();
 }
@@ -217,9 +288,6 @@ fn parse_lightbar_color(raw: &str) -> Option<[u8; 3]> {
     let s = raw.trim();
     if s.eq_ignore_ascii_case("off") {
         return Some([0, 0, 0]);
-    }
-    if s.eq_ignore_ascii_case("blue") {
-        return Some(LIGHTBAR_DEFAULT);
     }
     if s.eq_ignore_ascii_case("red") {
         return Some(title_presets::LIGHTBAR_RED);
@@ -312,6 +380,10 @@ static HOOKED: std::sync::Mutex<Triggers> = std::sync::Mutex::new(Triggers {
     left: [0; 11],
     right: [0; 11],
 });
+static LEVELS: std::sync::Mutex<Triggers> = std::sync::Mutex::new(Triggers {
+    left: [0; 11],
+    right: [0; 11],
+});
 
 fn lock_triggers(slot: &'static std::sync::Mutex<Triggers>) -> Triggers {
     *slot
@@ -319,44 +391,64 @@ fn lock_triggers(slot: &'static std::sync::Mutex<Triggers>) -> Triggers {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// How strong the trigger effects are: `LARP_DS_TRIGGER_STRENGTH`, else `Strong`.
-pub(super) fn trigger_intensity() -> crate::ps5_trigger::Intensity {
-    static INTENSITY: std::sync::LazyLock<crate::ps5_trigger::Intensity> =
-        std::sync::LazyLock::new(|| {
-            let word = larp_core::switch::word(
-                "LARP_DS_TRIGGER_STRENGTH",
-                &["strong", "medium", "weak", "off"],
-            );
-            crate::ps5_trigger::Intensity::parse(word)
-        });
-    *INTENSITY
-}
-
-/// The effects to send: the title's own (from the hook), scaled by
-/// [`trigger_intensity`]. None while another program's window is in front.
+/// The effects to send: the title's own effects (from the hook) when it
+/// built any this frame, otherwise the trigger levels GameInput's
+/// `SetRumble` carries.
 pub(super) fn triggers() -> Triggers {
     if RELEASING.load(std::sync::atomic::Ordering::Acquire)
-        || !crate::frame::focused()
-        || !crate::Feedback::current().enabled()
+        || !super::Feedback::current().enabled()
+        || super::feedback::strength() == 0.0
         || !enabled()
     {
         return Triggers::default();
     }
-    // Debug sanity modes (`LARP_DS_TRIGGERS=2` test, `3` demo) bypass intensity
-    // scaling so hardware checks stay deterministic even when strength is Off.
     match trigger_setting() {
         TriggerSetting::Test => return test_effect(),
         TriggerSetting::Demo => return title_demo_effect(),
         _ => {}
     }
-    let intensity = trigger_intensity();
-    if intensity == crate::ps5_trigger::Intensity::Off {
-        return Triggers::default();
-    }
-    let raw = lock_triggers(&HOOKED);
+    use super::ps5_trigger::Intensity;
+
+    static INTENSITY: std::sync::LazyLock<Intensity> = std::sync::LazyLock::new(|| {
+        let value = std::env::var("LARP_DS_TRIGGER_STRENGTH").ok();
+        Intensity::parse(value.as_deref()).unwrap_or_else(|| {
+            tracing::warn!(value = value.as_deref().unwrap_or_default(), "LARP_DS_TRIGGER_STRENGTH: expected strong, medium, weak, off or 0-100; using strong");
+            Intensity::Strong
+        })
+    });
+    let intensity = match TRIGGER_PERCENT_OVERRIDE.load(std::sync::atomic::Ordering::Acquire) {
+        percent if percent >= 0 => Intensity::from_percent(percent as u8),
+        _ => *INTENSITY,
+    };
+    let effects = per_trigger(lock_triggers(&HOOKED), super::feedback::steady_triggers(lock_triggers(&LEVELS)));
     Triggers {
-        left: crate::ps5_trigger::scale_encoded(raw.left, intensity),
-        right: crate::ps5_trigger::scale_encoded(raw.right, intensity),
+        left: super::ps5_trigger::scale_encoded(effects.left, intensity),
+        right: super::ps5_trigger::scale_encoded(effects.right, intensity),
+    }
+}
+
+/// `ds_trigger_strength` from the menu: 0-100 percent; `-1` falls back to `LARP_DS_TRIGGER_STRENGTH`.
+static TRIGGER_PERCENT_OVERRIDE: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(-1);
+
+pub(super) fn set_trigger_strength(percent: Option<u8>) {
+    TRIGGER_PERCENT_OVERRIDE.store(percent.map_or(-1, |p| i32::from(p.min(100))), std::sync::atomic::Ordering::Release);
+}
+
+/// `ds_speed_limiter` from the menu: the PS5 Adaptive Speed Limiter and its R2 notch.
+pub(super) fn set_speed_limiter(on: Option<bool>) {
+    super::ps5_drive::set_wanted(on);
+    sync_active_hooks();
+}
+
+/// Each trigger's effect: the title's own (from the hook) when it has one on
+/// that trigger, else the level `SetRumble` carries for it. The title keeps
+/// an effect until it changes or releases it, so an effect on one trigger
+/// must not hide the other trigger's level.
+fn per_trigger(built: Triggers, levels: Triggers) -> Triggers {
+    let pick = |own: Trigger, level: Trigger| if own[0] != 0 { own } else { level };
+    Triggers {
+        left: pick(built.left, levels.left),
+        right: pick(built.right, levels.right),
     }
 }
 
@@ -379,28 +471,137 @@ pub(super) fn resolve_trigger_transition(sent: Triggers, wanted: Triggers) -> Tr
     }
 }
 
+/// The title's trigger levels from `SetRumble` (`params[2]`, `params[3]`).
+pub(super) fn set_levels(feedback: super::Feedback, left: f32, right: f32) {
+    if RELEASING.load(std::sync::atomic::Ordering::Acquire) {
+        return;
+    }
+    let mut levels = LEVELS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !feedback.allows() {
+        return;
+    }
+    let strength = super::feedback::strength();
+    *levels = Triggers {
+        left: vibration(left * strength),
+        right: vibration(right * strength),
+    };
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TriggerRumble {
+    Vibrate,
+    Wall,
+    Off,
+}
+
+fn parse_trigger_rumble(raw: Option<&str>) -> TriggerRumble {
+    let Some(value) = raw.map(str::trim) else {
+        return TriggerRumble::Vibrate;
+    };
+    if value.eq_ignore_ascii_case("wall") {
+        TriggerRumble::Wall
+    } else if ["0", "off", "false", "none"].iter().any(|w| value.eq_ignore_ascii_case(w)) {
+        TriggerRumble::Off
+    } else {
+        TriggerRumble::Vibrate
+    }
+}
+
+/// `ds_trigger_rumble` from the menu: `-1` follows `LARP_DS_TRIGGER_RUMBLE`, `0` vibrate, `1` wall, `2` off.
+static TRIGGER_RUMBLE_OVERRIDE: std::sync::atomic::AtomicI8 = std::sync::atomic::AtomicI8::new(-1);
+
+/// 0 = vibrate, 1 = wall, 2 = off; `None` returns to the environment.
+pub(super) fn set_trigger_rumble(mode: Option<u8>) {
+    let value = mode.map_or(-1, |m| i8::try_from(m.min(2)).unwrap_or(0));
+    TRIGGER_RUMBLE_OVERRIDE.store(value, std::sync::atomic::Ordering::Release);
+}
+
+fn trigger_rumble() -> TriggerRumble {
+    match TRIGGER_RUMBLE_OVERRIDE.load(std::sync::atomic::Ordering::Acquire) {
+        0 => return TriggerRumble::Vibrate,
+        1 => return TriggerRumble::Wall,
+        2 => return TriggerRumble::Off,
+        _ => {}
+    }
+    static RUMBLE: std::sync::LazyLock<TriggerRumble> = std::sync::LazyLock::new(|| {
+        parse_trigger_rumble(std::env::var("LARP_DS_TRIGGER_RUMBLE").ok().as_deref())
+    });
+    *RUMBLE
+}
+
+/// Maps a scalar trigger rumble level (`0.0..=1.0`) to DualSense adaptive-trigger
+/// vibration (`0x26`) with dynamic frequency (`28..=80` Hz), or `0x21` rigid wall
+/// when `LARP_DS_TRIGGER_RUMBLE=wall`.
+fn vibration(level: f32) -> Trigger {
+    vibration_for_mode(level, trigger_rumble())
+}
+
+fn vibration_for_mode(level: f32, rumble: TriggerRumble) -> Trigger {
+    if level <= 0.0 || rumble == TriggerRumble::Off {
+        return [0u8; 11];
+    }
+    let clamped = level.clamp(0.0, 1.0);
+    let force = (clamped * 7.0).round() as u8;
+    // Preserve #875: never emit all-zones-enabled mode 0x26/0x21 with packed
+    // force=0, which DualSense latches as resistance level 1.
+    if force == 0 {
+        return [0u8; 11];
+    }
+    if rumble == TriggerRumble::Wall {
+        zone_effect(0x21, force, 0)
+    } else {
+        let freq = (28.0 + clamped * 52.0).round() as u8;
+        zone_effect(0x26, force, freq)
+    }
+}
+
 /// Where the title's `pad` class apply lives in the 1.0.2.1 image, and the
 /// vtable slot that holds it (also the base vtable's slot 22).
+#[cfg(windows)]
 const APPLY_RVA: usize = 0xc16250;
+#[cfg(windows)]
 const APPLY_SLOT_RVA: usize = 0x65f1cf0;
 /// Upper bound on the mapped image, for validating pointers the title passes.
+#[cfg(windows)]
 const IMAGE_MAX: usize = 0xb06c200;
 
 /// The light bar colour the title's own effects asked for last (target 4 of
 /// its effect objects: type 1 sets the colour from the bytes at +0x10, type 2
 /// puts the default back), as the PS5 build shows it (police lights and the
-/// like). From lobomfz/VIctory-xmem#273 (`pad_effects.rs`). `None`: the pad's
+/// like). `None`: the pad's
 /// own colour, or `LARP_DS_LIGHTBAR`'s.
 static TITLE_LIGHTBAR: std::sync::Mutex<Option<[u8; 3]>> = std::sync::Mutex::new(None);
 
-/// The light bar to show: `LARP_DS_LIGHTBAR`'s, else the title's live PS5
-/// light bar colour.
+/// `ds_lightbar` from the menu: off forces the lightbar dark; on restores the title's colours (or the pad's default blue).
+static LIGHTBAR_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+static LIGHTBAR_DARKENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(super) fn set_lightbar(on: Option<bool>) {
+    match on {
+        Some(false) => {
+            LIGHTBAR_ON.store(false, std::sync::atomic::Ordering::Release);
+            LIGHTBAR_DARKENED.store(true, std::sync::atomic::Ordering::Release);
+        }
+        Some(true) | None => {
+            LIGHTBAR_ON.store(true, std::sync::atomic::Ordering::Release);
+        }
+    }
+}
+
+/// The light bar to show: `LARP_DS_LIGHTBAR` when set, else the title's. `ds_lightbar = off` keeps it dark.
 pub(super) fn lightbar() -> Option<[u8; 3]> {
-    configured_lightbar().or_else(|| {
+    if !LIGHTBAR_ON.load(std::sync::atomic::Ordering::Acquire) {
+        return Some([0, 0, 0]);
+    }
+    let title = || {
         *TITLE_LIGHTBAR
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-    })
+    };
+    let was_dark = LIGHTBAR_DARKENED.swap(false, std::sync::atomic::Ordering::AcqRel);
+    configured_lightbar().or_else(title).or_else(|| was_dark.then_some(LIGHTBAR_DEFAULT))
 }
 
 /// The colour the PS5 build puts back with a type 2 effect on the light bar.
@@ -408,31 +609,65 @@ const LIGHTBAR_DEFAULT: [u8; 3] = [0, 0, 0x40];
 
 /// Points the title's pad apply at [`apply_hook`], which forwards the effects
 /// it builds and then runs the original, and installs the PS5 R2 vehicle notch
-/// and rumble curve (ported from larpcity/larp #1525/#1380/#1672). Placed unless `LARP_DS_TRIGGERS=0` (or `LARP_DUALSENSE=0`
+/// and rumble curve. Placed unless `LARP_DS_TRIGGERS=0` (or `LARP_DUALSENSE=0`
 /// in auto mode), and only when the slot still holds the expected function.
 /// Hooks activate automatically when a PlayStation pad is present at startup or
 /// connects later, leaving Xbox controllers untouched while none is connected.
-///
-/// # Safety
-/// `base` is where the title's image of `size` bytes is mapped, and none of its code runs yet.
-pub(super) unsafe fn install_hook(base: usize, size: usize) {
-    use std::sync::atomic::Ordering;
+#[cfg(windows)]
+pub(super) fn install_hook() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use windows_sys::Win32::System::Memory::{PAGE_READWRITE, VirtualProtect};
 
+    static INSTALLED: AtomicBool = AtomicBool::new(false);
+    if INSTALLED.swap(true, Ordering::AcqRel) {
+        return;
+    }
     CONNECTED_NOW.store(present(), Ordering::Release);
     if !hooks_enabled() {
         tracing::debug!("adaptive triggers: disabled (LARP_DS_TRIGGERS=0 or LARP_DUALSENSE=0)");
         return;
     }
     let active = enabled();
-    let original = base + APPLY_RVA;
-    let ours = apply_hook as *const () as usize;
-    ORIGINAL.store(original, Ordering::Release);
-    // SAFETY: the slot is in the mapped image's read-only data; the original is known before it is replaced.
-    let placed = unsafe { larp_loader::patch(base + APPLY_SLOT_RVA, &original.to_le_bytes(), &ours.to_le_bytes()) };
-    if let Err(error) = placed {
-        tracing::warn!(%error, "adaptive triggers: none, the pad apply slot is not as expected");
+    let Some(base) = crate::runtime::main_image() else {
+        return;
+    };
+    let size = crate::runtime::image_size(base);
+    if APPLY_SLOT_RVA + std::mem::size_of::<usize>() > size {
         return;
     }
+    let slot = (base + APPLY_SLOT_RVA) as *mut usize;
+    let original = base + APPLY_RVA;
+    // SAFETY: the slot is in the mapped image's read-only data.
+    if unsafe { std::ptr::read_volatile(slot) } != original {
+        tracing::debug!("adaptive triggers: the pad apply slot is not this build's");
+        return;
+    }
+    let mut old = 0;
+    // SAFETY: the slot is inside the mapped image.
+    if unsafe {
+        VirtualProtect(
+            slot.cast(),
+            std::mem::size_of::<usize>(),
+            PAGE_READWRITE,
+            &mut old,
+        )
+    } == 0
+    {
+        tracing::warn!("adaptive triggers: could not make the pad apply slot writable");
+        return;
+    }
+    // SAFETY: writable now, and the original is called before it is replaced.
+    unsafe { std::ptr::write_volatile(slot, apply_hook as *const () as usize) };
+    // SAFETY: restore the page's protection.
+    unsafe {
+        VirtualProtect(
+            slot.cast(),
+            std::mem::size_of::<usize>(),
+            old,
+            &mut old,
+        )
+    };
+    ORIGINAL.store(original, Ordering::Release);
     if active {
         tracing::info!("adaptive triggers: forwarding the title's DualSense effects");
     } else {
@@ -440,16 +675,20 @@ pub(super) unsafe fn install_hook(base: usize, size: usize) {
             "adaptive triggers: hooks ready in standby (will activate automatically when a PlayStation pad connects; LARP_DS_TRIGGERS=0 disables)"
         );
     }
+    let log = env_flag("LARP_PAD_EFFECTS_LOG");
     // SAFETY: `base` is the mapped title image (`size` bytes) and title
     // code is not running yet.
     unsafe {
-        larp_loader::vehicle_notch::install(base, size, false, active);
+        larp_loader::vehicle_notch::install(base, size, log, active && super::ps5_drive::wanted());
         larp_loader::ps5_rumble::install(base, size, active);
+        super::ps5_drive::install(base, size);
     }
 }
 
+#[cfg(windows)]
 static ORIGINAL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+#[cfg(windows)]
 unsafe extern "system" fn apply_hook(
     pad: *mut std::ffi::c_void,
     list: *const std::ffi::c_void,
@@ -461,23 +700,36 @@ unsafe extern "system" fn apply_hook(
         return 0;
     }
     // SAFETY: the slot held this function until [`install_hook`] replaced it.
-    let apply: unsafe extern "system" fn(*mut std::ffi::c_void, *const std::ffi::c_void) -> u8 =
+    let original: unsafe extern "system" fn(*mut std::ffi::c_void, *const std::ffi::c_void) -> u8 =
         unsafe { std::mem::transmute(original) };
     // SAFETY: forwarded from the title's call.
-    let result = unsafe { apply(pad, list) };
+    let result = unsafe { original(pad, list) };
     if enabled()
         && !RELEASING.load(Ordering::Acquire)
+        && let Some(base) = crate::runtime::main_image()
     {
-        let base = original - APPLY_RVA;
+        let feedback = super::Feedback::current();
         // SAFETY: the list is the title's, and `capture` checks every pointer.
-        unsafe { capture(base, list) };
+        unsafe { capture(base, list, feedback) };
     }
     result
 }
 
+/// Logs each effect kind and target the first time the title sends it.
+#[cfg(windows)]
+fn note_target(ty: i32, target: u32) {
+    static SEEN: std::sync::Mutex<Vec<(i32, u32)>> = std::sync::Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if seen.len() < 64 && !seen.contains(&(ty, target)) {
+        seen.push((ty, target));
+        tracing::info!(kind = ty, target, "adaptive triggers: first effect of this kind for this target (0/1 motors, 2 L2, 3 R2, 4 light bar)");
+    }
+}
+
 /// Reads the effect objects the title built and keeps the last one of each
 /// trigger. The list is `{ pointer, count }` at `list`.
-unsafe fn capture(base: usize, list: *const std::ffi::c_void) {
+#[cfg(windows)]
+unsafe fn capture(base: usize, list: *const std::ffi::c_void, feedback: super::Feedback) {
     // The title sends an effect when it changes, not every frame: a trigger
     // keeps its effect until the title sends another or releases it.
     if list.is_null() {
@@ -493,7 +745,6 @@ unsafe fn capture(base: usize, list: *const std::ffi::c_void) {
     let in_image = |address: usize, size: usize| {
         address >= base && address.saturating_add(size) <= base.saturating_add(IMAGE_MAX)
     };
-    let feedback = crate::Feedback::current();
     let mut found = lock_triggers(&HOOKED);
     for index in 0..count as usize {
         // SAFETY: checked pointer array.
@@ -520,8 +771,9 @@ unsafe fn capture(base: usize, list: *const std::ffi::c_void) {
         // SAFETY: the object has its target at +8 and its values from +0x10.
         let target = unsafe { std::ptr::read_unaligned((object as *const u8).add(8).cast::<u32>()) };
         let values = unsafe { std::ptr::read_unaligned((object as *const u8).add(0x10).cast::<[u8; 16]>()) };
+        note_target(ty, target);
         // Targets: 0 and 1 the rumble motors (they reach the pad as rumble
-        // already), 2 L2, 3 R2, 4 the light bar (lobomfz/VIctory-xmem#273).
+        // already), 2 L2, 3 R2, 4 the light bar.
         if target == 4 {
             let colour = match ty {
                 1 => Some([values[0], values[1], values[2]]),
@@ -535,29 +787,28 @@ unsafe fn capture(base: usize, list: *const std::ffi::c_void) {
             }
             continue;
         }
+        if !feedback.enabled() {
+            continue;
+        }
         let slot = match target {
             2 => &mut found.left,
             3 => &mut found.right,
             _ => continue,
         };
-        let Some(effect) = crate::ps5_trigger::decode(ty, &values) else {
+        let Some(effect) = super::ps5_trigger::decode(ty, &values) else {
             continue;
         };
         // A release is no effect: the pad loop sends the pad its release.
-        let bytes = crate::ps5_trigger::encode(effect);
+        let bytes = super::ps5_trigger::encode(effect);
         *slot = if bytes[0] == 0x05 { [0; 11] } else { bytes };
     }
-    keep(feedback, found);
-}
-
-/// These are the triggers' effects from now on, unless the player muted
-/// them since they were asked for at the strength `feedback`.
-pub(super) fn keep(feedback: crate::Feedback, effects: Triggers) {
-    let mut hooked = HOOKED
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if feedback.allows() {
-        *hooked = effects;
+    if feedback.enabled() {
+        let mut hooked = HOOKED
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if feedback.allows() {
+            *hooked = found;
+        }
     }
 }
 
@@ -595,7 +846,7 @@ const BUTTONS: [(usize, u8, u32); 11] = [
     (2, 0x02, VIEW), // touchpad click
 ];
 
-/// Offsets of `(sticks, triggers, buttons)` inside a Sony HID input report.
+/// Offsets of `(sticks, triggers, buttons)` inside a Sony HID input report (Hustler's touchpad gestures).
 fn report_offsets(pad: Sony, report_id: u8, bluetooth: bool) -> Option<(usize, usize, usize)> {
     match (pad, report_id, bluetooth) {
         (Sony::DualSense, 0x01, false) => Some((1, 5, 8)),
@@ -622,8 +873,7 @@ fn raw_clicks(pad: Sony, report: &[u8], bluetooth: bool) -> (bool, bool) {
     (bytes[1] & 0x10 != 0, bytes[2] & 0x02 != 0)
 }
 
-/// Applies a split-click right-half override (`VIEW` -> `MENU`) while keeping
-/// `VIEW` set if Create/Share is held simultaneously.
+/// Applies a split-click right-half override (`VIEW` -> `MENU`) while keeping `VIEW` set if Create/Share is held.
 fn apply_split_click(state: &mut PadState, create_held: bool) {
     if !create_held {
         state.buttons &= !VIEW;
@@ -642,7 +892,14 @@ fn apply_split_click(state: &mut PadState, create_held: bool) {
 pub(super) fn parse(pad: Sony, report: &[u8], bluetooth: bool) -> Option<PadState> {
     // Offsets of the sticks (LX LY RX RY), the triggers (L2 R2) and the
     // three button bytes.
-    let (sticks, triggers, buttons) = report_offsets(pad, *report.first()?, bluetooth)?;
+    let (sticks, triggers, buttons) = match (pad, report.first()?, bluetooth) {
+        (Sony::DualSense, 0x01, false) => (1, 5, 8),
+        (Sony::DualSense, 0x31, true) => (2, 6, 9),
+        (Sony::DualSense, 0x01, true) => (1, 8, 5),
+        (Sony::DualShock4, 0x01, _) => (1, 8, 5),
+        (Sony::DualShock4, 0x11, _) => (3, 10, 7),
+        _ => return None,
+    };
     if report.len() < sticks + 4 || report.len() < triggers + 2 || report.len() < buttons + 3 {
         return None;
     }
@@ -660,6 +917,28 @@ pub(super) fn parse(pad: Sony, report: &[u8], bluetooth: bool) -> Option<PadStat
         left_y: -axis(report[sticks + 1]),
         right_x: axis(report[sticks + 2]),
         right_y: -axis(report[sticks + 3]),
+    })
+}
+
+/// Capacitive contacts are independent of the mechanical touchpad/VIEW click.
+fn touchpad(kind: Sony, report: &[u8], bluetooth: bool) -> super::touchpad::Fingers {
+    let at = match (kind, report.first(), bluetooth) {
+        (Sony::DualSense, Some(0x01), false) => 33,
+        (Sony::DualSense, Some(0x31), true) => 34,
+        _ => return [None; 2],
+    };
+    let Some(contacts) = report.get(at..at + 8) else { return [None; 2] };
+    std::array::from_fn(|finger| {
+        let [id, x, xy, y] = contacts[finger * 4..finger * 4 + 4].try_into().unwrap();
+        if id & 0x80 != 0 {
+            return None;
+        }
+        let x = u16::from(x) | (u16::from(xy & 0x0f) << 8);
+        let y = u16::from(xy >> 4) | (u16::from(y) << 4);
+        Some(super::touchpad::Finger {
+            id: id & 0x7f,
+            at: [(f32::from(x) / 1919.0).min(1.0), (f32::from(y) / 1079.0).min(1.0)],
+        })
     })
 }
 
@@ -740,6 +1019,23 @@ pub(super) fn rumble_report_with_lightbar(
     triggers: Triggers,
     lightbar: Option<[u8; 3]>,
 ) -> Vec<u8> {
+    output_report(pad, bluetooth, length, Some((low, high)), triggers, lightbar)
+}
+
+/// The output report as [`rumble_report_with_lightbar`] builds it; with
+/// `motors` `None` (haptics streaming) a DualSense report leaves the
+/// compatible-vibration and haptics-select bits clear and its motors still,
+/// so the pad stays in haptics mode and plays its actuators and speaker.
+pub(super) fn output_report(
+    pad: Sony,
+    bluetooth: bool,
+    length: usize,
+    motors: Option<(u16, u16)>,
+    triggers: Triggers,
+    lightbar: Option<[u8; 3]>,
+) -> Vec<u8> {
+    let haptics_mode = pad == Sony::DualSense && motors.is_none();
+    let (low, high) = motors.unwrap_or_default();
     let (low, high) = ((low >> 8) as u8, (high >> 8) as u8);
     let min_usb = if pad == Sony::DualSense && lightbar.is_some() {
         48
@@ -772,6 +1068,7 @@ pub(super) fn rumble_report_with_lightbar(
     // DualSense: compatible vibration and haptics select, plus the triggers
     // that carry an effect. DualShock 4: motors, plus RGB light bar when set.
     r[common] = match pad {
+        Sony::DualSense if haptics_mode => 0x00,
         Sony::DualSense => 0x03,
         Sony::DualShock4 => 0x01,
     };
@@ -824,6 +1121,29 @@ pub(super) fn rumble_report_with_lightbar(
     r
 }
 
+/// Signed actuator samples in one Bluetooth haptics report: 32 stereo frames
+/// at 3 kHz, left first.
+pub(super) const HAPTICS_SAMPLES: usize = 64;
+
+/// The Bluetooth DualSense haptics report (0x32, 142 bytes ending in its
+/// CRC): a control packet with a running `counter`, then the samples; padded
+/// to `length`. The layout is Sdore's SAxense research.
+pub(super) fn haptics_report(counter: u8, samples: &[i8; HAPTICS_SAMPLES], length: usize) -> Vec<u8> {
+    let mut r = vec![0u8; 142];
+    r[0] = 0x32;
+    r[1] = counter << 4;
+    r[2..11].copy_from_slice(&[0x91, 7, 0xFE, 0, 0, 0, 0, 0xFF, counter]);
+    r[11] = 0x92;
+    r[12] = HAPTICS_SAMPLES as u8;
+    for (to, &sample) in r[13..].iter_mut().zip(samples) {
+        *to = sample as u8;
+    }
+    let crc = crc32(&[&[0xA2], &r[..138]]);
+    r[138..142].copy_from_slice(&crc.to_le_bytes());
+    r.resize(length.max(142), 0);
+    r
+}
+
 /// Builds the shutdown output report sent when the game exits: stops both
 /// rumble motors, explicitly releases both DualSense adaptive triggers (`0x05`),
 /// and optionally restores the default light bar colour if the title changed it.
@@ -847,8 +1167,78 @@ pub(super) fn release_report(
     )
 }
 
-pub(super) use host::{pads_into, rumble, stop_rumble};
-use host::hid_paths;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AudioPath {
+    Jack,
+    Speaker,
+}
+
+pub(super) fn audio_path(speaker_live: bool, headphones: bool) -> AudioPath {
+    if speaker_live && !headphones {
+        AudioPath::Speaker
+    } else {
+        AudioPath::Jack
+    }
+}
+
+/// Whether a wired DualSense should receive an explicit audio-path output report.
+/// Starts with `sent = None` so the first report always sets the controller's hardware
+/// audio path (forcing `AudioPath::Jack` when `LARP_DS_SPEAKER=0`, even if a previous
+/// session left the pad routed to its internal speaker — #163).
+pub(super) fn should_send_audio_path(
+    wired_dualsense: bool,
+    sent: Option<AudioPath>,
+    wanted: AudioPath,
+) -> bool {
+    wired_dualsense && sent != Some(wanted)
+}
+
+pub(super) fn with_audio_path(report: &mut [u8], pad: Sony, bluetooth: bool, path: AudioPath) {
+    const COMMON: usize = 1;
+    const VOLUME: usize = COMMON + 5;
+    const CONTROL: usize = COMMON + 7;
+    const CONTROL2: usize = COMMON + 37;
+    const AUDIO_CONTROL_ENABLE: u8 = 0x80;
+    const SPEAKER_VOLUME_ENABLE: u8 = 0x20;
+    const AUDIO_CONTROL2_ENABLE: u8 = 0x80;
+    const SPEAKER_VOLUME: u8 = 0x64;
+    const SPEAKER_OUTPUT_PATH: u8 = 3 << 4;
+    const SPEAKER_PREAMP: u8 = 0x02;
+    if pad != Sony::DualSense || bluetooth || report.first() != Some(&0x02) {
+        return;
+    }
+    if report.len() <= CONTROL2 {
+        return;
+    }
+    report[COMMON] |= AUDIO_CONTROL_ENABLE;
+    match path {
+        AudioPath::Speaker => {
+            report[COMMON] |= SPEAKER_VOLUME_ENABLE;
+            report[VOLUME] = SPEAKER_VOLUME;
+            report[CONTROL] = SPEAKER_OUTPUT_PATH;
+            report[COMMON + 1] |= AUDIO_CONTROL2_ENABLE;
+            report[CONTROL2] = SPEAKER_PREAMP;
+        }
+        AudioPath::Jack => report[CONTROL] = 0,
+    }
+}
+
+pub(super) fn headphones_in(pad: Sony, report: &[u8], bluetooth: bool) -> bool {
+    let at = match (pad, report.first(), bluetooth) {
+        (Sony::DualSense, Some(0x01), false) => 54,
+        (Sony::DualSense, Some(0x31), true) => 55,
+        _ => return false,
+    };
+    report.get(at).is_some_and(|status| status & 0x01 != 0)
+}
+
+#[cfg(windows)]
+pub(super) use host::{BluetoothHaptics, fingers, hid_paths, pads, rumble, stop_rumble};
+
+/// Scan the PlayStation pads and add the ones present to out (kept for rame's pad reader).
+pub(super) fn pads_into(out: &mut Vec<(u64, PadState)>) {
+    out.extend(pads());
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Mode {
@@ -878,10 +1268,26 @@ fn parse_dualsense_mode(raw: Option<&str>) -> Mode {
     Mode::Auto
 }
 
+/// `ds_triggers` from the menu: on/off while the game runs; `None` falls back to `LARP_DS_TRIGGERS`.
+pub(super) fn set_triggers(on: Option<bool>) {
+    #[cfg(test)]
+    let _effects = EFFECTS_IN_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let value = match on {
+        Some(true) => 1,
+        Some(false) => 0,
+        None => 2,
+    };
+    LIVE_TRIGGERS.store(value, std::sync::atomic::Ordering::Release);
+    if on == Some(false) {
+        clear_effects();
+    }
+    sync_active_hooks();
+}
+
 /// `LARP_DUALSENSE`, named before the DualShock 4 was read and kept for
-/// both: 0 disables HID, 1 combines it with host pads, native prefers
-/// reporting HID pads exclusively. Auto allows HID beside idle host pads
-/// and defers to nearby host button and trigger changes.
+/// both: 0 reads no PlayStation pad, 1 reads them beside XInput's pads, and
+/// anything else only while XInput lists none.
+#[cfg(windows)]
 pub(super) fn mode() -> Mode {
     static MODE: std::sync::LazyLock<Mode> = std::sync::LazyLock::new(|| {
         parse_dualsense_mode(std::env::var("LARP_DUALSENSE").ok().as_deref())
@@ -891,8 +1297,10 @@ pub(super) fn mode() -> Mode {
 
 /// Whether a PlayStation pad (DualSense, DualSense Edge or DualShock 4) is
 /// connected, read from the HID device paths alone, without opening one:
-/// the prompts begin as PlayStation's when it is (unless `LARP_PROMPTS=xbox`).
+/// the runner draws PlayStation prompts at the start when it is (unless
+/// `LARP_PROMPTS=xbox`).
 /// None with `LARP_DUALSENSE=0`, which reads no PlayStation pad.
+#[cfg(windows)]
 pub(super) fn present() -> bool {
     mode() != Mode::Off && hid_paths().iter().any(|path| in_path(&String::from_utf16_lossy(path)).is_some())
 }
@@ -910,7 +1318,48 @@ pub(super) fn in_path(path: &str) -> Option<Sony> {
     Sony::of(vendor, product)
 }
 
+/// XInput does not identify the corresponding physical HID device. Prefer
+/// it in automatic mode. If both sources are requested, retain the slot of
+/// every connected HID pad unless that slot has been claimed by XInput.
+#[cfg(test)]
+pub(super) fn slots(
+    mode: Mode,
+    mut xinput: [Option<PadState>; crate::pad::PADS],
+    assigned: &mut [Option<u64>; crate::pad::PADS],
+    hid: impl FnOnce() -> Vec<(u64, PadState)>,
+) -> [Option<PadState>; crate::pad::PADS] {
+    if mode == Mode::Off || mode == Mode::Auto && xinput.iter().any(Option::is_some) {
+        assigned.fill(None);
+        return xinput;
+    }
+    let pads = hid();
+    for (slot, owner) in xinput.iter_mut().zip(assigned.iter_mut()) {
+        if slot.is_none()
+            && let Some((_, state)) = pads.iter().find(|(id, _)| Some(*id) == *owner)
+        {
+            *slot = Some(*state);
+        } else {
+            *owner = None;
+        }
+    }
+    for (id, state) in pads {
+        if assigned.contains(&Some(id)) {
+            continue;
+        }
+        let Some(slot) = xinput.iter().position(Option::is_none) else {
+            break;
+        };
+        xinput[slot] = Some(state);
+        assigned[slot] = Some(id);
+    }
+    xinput
+}
+
+#[cfg(windows)]
 mod host {
+    /// Beer tells its frame-warp layer the latest HID-only pad state here; Hustler has no frame warp, so it is a no-op.
+    pub(in super::super) fn late_hid(_id: u64, _pad: Option<&super::PadState>) {}
+
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Condvar, LazyLock, Mutex, PoisonError};
     use std::time::{Duration, Instant};
@@ -938,12 +1387,11 @@ mod host {
     };
     use windows_sys::Win32::System::Threading::CreateEventW;
 
-    use crate::feedback::Motors;
     use super::{
-        CONNECTED_NOW, DONGLE, PadState, RELEASING, SONY, Sony, Triggers, apply_split_click,
-        clear_effects, dongle_empty, effect_off, enabled, lightbar, mac, parse, raw_clicks,
-        release_report, resolve_trigger_transition, rumble_report_with_lightbar, serial_mac,
-        sync_active_hooks, triggers,
+        AudioPath, CONNECTED_NOW, DONGLE, PadState, RELEASING, SONY, Sony, Triggers, audio_path,
+        clear_effects, dongle_empty, effect_off, enabled, headphones_in, lightbar, mac, output_report,
+        parse, release_report, resolve_trigger_transition, rumble_report_with_lightbar, serial_mac,
+        should_send_audio_path, sync_active_hooks, touchpad, triggers, with_audio_path,
     };
 
     /// How often to look for newly connected pads.
@@ -959,10 +1407,6 @@ mod host {
     /// gives up on it and reads on.
     const WRITE_MS: u32 = 100;
 
-    /// One that did not go out is sent again after this, and each time after twice as long, up to a second: it may be the one that stops the motors.
-    /// (Nothing is read while it is being sent.)
-    const AGAIN: Duration = Duration::from_millis(100);
-
     struct Pad {
         /// This connection's: a pad that reconnects gets a new one.
         id: u64,
@@ -974,15 +1418,16 @@ mod host {
         mac: Option<[u8; 6]>,
         /// `None` until the first report, and while the pad is silent.
         state: Option<PadState>,
-        /// Active virtual D-pad button pulse emitted by a touchpad swipe, merged
-        /// on poll until its expiration so it never sticks if HID reports pause.
+        fingers: super::super::touchpad::Fingers,
+        /// Hustler: virtual D-pad buttons from a touchpad swipe, merged in `pads()` until they expire.
         touch_pulse: Option<(u32, Instant)>,
         /// The motor speeds (low, high) the title asked for last; the
         /// reader sends them when they change.
-        rumble: Motors,
+        rumble: (u16, u16),
         /// Set by the reader once it leaves the read loop to send its final
         /// exit release report, so a retry cancel cannot abort that write.
         releasing: bool,
+        bluetooth_dualsense: bool,
     }
 
     /// The open pads, in the order they were found.
@@ -999,54 +1444,50 @@ mod host {
     /// and a log line each time) while that pad stays open.
     static TWINS: Mutex<Vec<(Vec<u16>, [u8; 6])>> = Mutex::new(Vec::new());
 
-    fn fill_states_at(pads: &[Pad], now: Instant, out: &mut Vec<(u64, PadState)>) {
-        out.clear();
-        out.extend(pads.iter().filter_map(|pad| {
-            let mut state = pad.state?;
-            if let Some((buttons, expires)) = pad.touch_pulse
-                && now < expires
-            {
-                state.buttons |= buttons;
-            }
-            Some((pad.id, state))
-        }));
-    }
-
-    fn fill_states(pads: &[Pad], out: &mut Vec<(u64, PadState)>) {
-        fill_states_at(pads, Instant::now(), out);
-    }
-
-    /// Fills `out` with the open pads' latest states and connection ids, oldest
+    /// The open pads' latest states with their connection ids, oldest
     /// connection first, without the pads that are silent or yet to report;
     /// the first call starts looking for them.
-    pub(in super::super) fn pads_into(out: &mut Vec<(u64, PadState)>) {
+    pub(in super::super) fn pads() -> Vec<(u64, PadState)> {
         static STARTED: LazyLock<()> = LazyLock::new(|| {
-            let looking = std::thread::Builder::new().name("input: PlayStation pads".into()).spawn(|| {
+            std::thread::spawn(|| {
                 while !RELEASING.load(Ordering::Acquire) {
                     scan();
                     std::thread::sleep(SCAN);
                 }
             });
-            if let Err(error) = looking {
-                tracing::warn!(%error, "PlayStation pads: not looked for");
-            }
         });
         LazyLock::force(&STARTED);
-        let pads = lock();
-        fill_states(&pads, out)
+        let now = Instant::now();
+        lock()
+            .iter()
+            .filter_map(|pad| {
+                let mut state = pad.state?;
+                if let Some((buttons, expires)) = pad.touch_pulse
+                    && now < expires
+                {
+                    state.buttons |= buttons;
+                }
+                Some((pad.id, state))
+            })
+            .collect()
     }
 
-    /// Asks pad `id` (a connection id from [`pads_into`]) to run its motors at
+    pub(in super::super) fn fingers(id: u64) -> super::super::touchpad::Fingers {
+        lock().iter().find(|pad| pad.id == id && pad.state.is_some())
+            .map_or([None; 2], |pad| pad.fingers)
+    }
+
+    /// Asks pad `id` (a connection id from [`pads`]) to run its motors at
     /// these speeds; its reader sends them with the next report. A pad that
     /// went away is ignored.
-    pub(in super::super) fn rumble(id: u64, request: Motors) {
+    pub(in super::super) fn rumble(id: u64, low: u16, high: u16) {
         if let Some(pad) = lock().iter_mut().find(|pad| pad.id == id) {
-            pad.rumble = request;
+            pad.rumble = (low, high);
         }
     }
 
     /// Stops rumble motors and releases DualSense adaptive triggers (`0x05`) on
-    /// every open PlayStation pad before the process exits. Safe
+    /// every open PlayStation pad before the process exits (#718, #875). Safe
     /// and idempotent when called repeatedly or before the PlayStation HID
     /// backend was ever initialized (does not start the scan thread). Cancels
     /// pending HID reads so each reader writes its release report immediately,
@@ -1063,7 +1504,7 @@ mod host {
         }
         let cancel_waiting = |pads: &mut Vec<Pad>| {
             for pad in pads.iter_mut() {
-                pad.rumble = Motors::default();
+                pad.rumble = (0, 0);
                 if !pad.releasing {
                     // SAFETY: `pad.handle` stays open until `read` removes it from `PADS`.
                     unsafe { CancelIoEx(pad.handle as HANDLE, std::ptr::null()) };
@@ -1116,76 +1557,14 @@ mod host {
             path: Vec::new(),
             mac: None,
             state: None,
+            fingers: [None; 2],
             touch_pulse: None,
-            rumble: crate::Feedback::current().motors(0x8000, 0x4000),
+            rumble: (0x8000, 0x4000),
             releasing,
+            bluetooth_dualsense: false,
         });
         CONNECTED_NOW.store(true, Ordering::Release);
         sync_active_hooks();
-    }
-
-    #[cfg(test)]
-    #[test]
-    fn fill_states_reuses_capacity_and_skips_silent_pads() {
-        let state = PadState {
-            buttons: 0x4,
-            ..Default::default()
-        };
-        let pad = |id, state, touch_pulse| Pad {
-            id,
-            handle: 0,
-            path: Vec::new(),
-            mac: None,
-            state,
-            touch_pulse,
-            rumble: Motors::default(),
-            releasing: false,
-        };
-        let t0 = Instant::now();
-        let pads = [
-            pad(1, Some(state), Some((super::UP, t0 + Duration::from_millis(80)))),
-            pad(2, None, Some((super::DOWN, t0 + Duration::from_millis(80)))),
-        ];
-        let mut out = Vec::with_capacity(2);
-        out.push((99, PadState::default()));
-        let pointer = out.as_ptr();
-        let capacity = out.capacity();
-
-        fill_states_at(&pads, t0 + Duration::from_millis(20), &mut out);
-        assert_eq!(
-            out,
-            [(
-                1,
-                PadState {
-                    buttons: 0x4 | super::UP,
-                    ..Default::default()
-                }
-            )]
-        );
-        assert_eq!(out.capacity(), capacity);
-        assert_eq!(out.as_ptr(), pointer);
-
-        // Once expired, the swipe pulse stops merging automatically even without new HID reports.
-        fill_states_at(&pads, t0 + Duration::from_millis(80), &mut out);
-        assert_eq!(out, [(1, state)]);
-    }
-
-    #[cfg(test)]
-    #[test]
-    fn split_click_override_keeps_create_view_bit_when_both_held() {
-        let mut only_touchpad = PadState {
-            buttons: super::VIEW,
-            ..Default::default()
-        };
-        apply_split_click(&mut only_touchpad, false);
-        assert_eq!(only_touchpad.buttons, super::MENU);
-
-        let mut with_create = PadState {
-            buttons: super::VIEW,
-            ..Default::default()
-        };
-        apply_split_click(&mut with_create, true);
-        assert_eq!(with_create.buttons, super::VIEW | super::MENU);
     }
 
     /// Windows sizes each report buffer for its top-level HID collection.
@@ -1301,6 +1680,67 @@ mod host {
         false
     }
 
+    /// A Bluetooth DualSense's own write handle for haptics reports, apart
+    /// from its reader's.
+    pub(in super::super) struct BluetoothHaptics {
+        id: u64,
+        handle: HANDLE,
+        event: HANDLE,
+        length: usize,
+    }
+
+    impl BluetoothHaptics {
+        /// The first open Bluetooth DualSense, opened again for writing.
+        pub(in super::super) fn open() -> Option<BluetoothHaptics> {
+            if RELEASING.load(Ordering::Acquire) {
+                return None;
+            }
+            let (id, path) = lock()
+                .iter()
+                .find(|pad| pad.bluetooth_dualsense && !pad.releasing)
+                .map(|pad| (pad.id, pad.path.clone()))?;
+            let (handle, reports, _, _) = open(&path)?;
+            let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+            if event.is_null() || reports.output == 0 {
+                unsafe {
+                    if !event.is_null() {
+                        CloseHandle(event);
+                    }
+                    CloseHandle(handle);
+                }
+                return None;
+            }
+            Some(BluetoothHaptics {
+                id,
+                handle,
+                event,
+                length: reports.output,
+            })
+        }
+
+        pub(in super::super) fn length(&self) -> usize {
+            self.length
+        }
+
+        pub(in super::super) fn send(&self, report: &[u8]) -> bool {
+            write(self.handle, self.event, report)
+        }
+
+        pub(in super::super) fn connected(&self) -> bool {
+            !RELEASING.load(Ordering::Acquire)
+                && lock().iter().any(|pad| pad.id == self.id && !pad.releasing)
+        }
+    }
+
+    impl Drop for BluetoothHaptics {
+        fn drop(&mut self) {
+            unsafe {
+                CloseHandle(self.event);
+                CloseHandle(self.handle);
+            }
+        }
+    }
+
     /// Opens the pads not open yet, each with a reader thread.
     fn scan() {
         if RELEASING.load(Ordering::Acquire) {
@@ -1375,9 +1815,13 @@ mod host {
                             path: path.clone(),
                             mac,
                             state: None,
+                            fingers: [None; 2],
                             touch_pulse: None,
-                            rumble: Motors::default(),
+                            rumble: (0, 0),
                             releasing: false,
+                            bluetooth_dualsense: pad == Sony::DualSense
+                                && bluetooth
+                                && reports.output > 0,
                         });
                         id
                     })
@@ -1400,14 +1844,14 @@ mod host {
             tracing::info!(path = %lower, pad = name, bluetooth, "PlayStation pad connected");
             let was_connected = CONNECTED_NOW.swap(true, Ordering::AcqRel);
             sync_active_hooks();
-            crate::haptics::on_playstation_connected();
+            super::super::haptics::on_playstation_connected();
             if !was_connected && enabled() {
                 tracing::info!(
                     "PlayStation pad active: DualSense adaptive triggers, light bar, R2 notch, and PS5 rumble curve enabled"
                 );
             }
             if let Err(error) = std::thread::Builder::new()
-                .name("input: PlayStation pad".into())
+                .name("PlayStation pad reader".into())
                 .spawn(move || read(raw as HANDLE, id, link, reports))
             {
                 on_pad_disconnected(id);
@@ -1444,19 +1888,20 @@ mod host {
             dongle,
             bluetooth,
         } = link;
-        // Sets the state (and optional touchpad pulse update), returning the
-        // motor speeds the title wants.
-        let set = |state: Option<PadState>, pulse: Option<Option<(u32, Instant)>>| {
+        // Sets the state (and optional touchpad pulse update), and tells the motor speeds the title wants.
+        let set = |state: Option<PadState>, fingers, pulse: Option<Option<(u32, Instant)>>| {
+            super::host::late_hid(id, state.as_ref());
             lock().iter_mut().find(|pad| pad.id == id).map(|pad| {
                 pad.state = state;
+                pad.fingers = fingers;
                 if let Some(pulse) = pulse {
                     pad.touch_pulse = pulse;
                 }
                 pad.rumble
             })
         };
-        let touchpad_mode = crate::touchpad::mode();
-        let mut touchpad = crate::touchpad::TouchpadTracker::new();
+        // Hustler's capacitive touchpad gestures, read live every report so the menu's `ds_touchpad` takes effect at once.
+        let mut touchpad_tracker = crate::touchpad::TouchpadTracker::new();
         // SAFETY: unnamed manual-reset events; no security attributes.
         let (event, wrote) = unsafe {
             (
@@ -1466,8 +1911,7 @@ mod host {
         };
         // The speeds and effects the pad was sent last (a new connection's
         // motors are still) and the ones the title wants.
-        let mut sent = (0, 0);
-        let mut request = Motors::default();
+        let (mut sent, mut wanted) = ((0, 0), (0, 0));
         // A pad keeps the last trigger effect it was sent (a run that ended,
         // or crashed, with one set leaves it stiff); as if one were set, so
         // the first report releases both triggers.
@@ -1476,10 +1920,13 @@ mod host {
             right: [0xFF; 11],
         };
         let mut sent_lightbar: Option<[u8; 3]> = None;
+        let mut sent_path: Option<AudioPath> = None;
+        let mut sent_haptics_mode: Option<bool> = None;
+        let mut headphones = false;
+        let wired_dualsense = kind == Sony::DualSense && !bluetooth;
         let mut write_failed = false;
-        let (mut not_before, mut pause) = (Instant::now(), AGAIN);
         // Clear any leftover adaptive-trigger resistance from a previous
-        // session before the title sets new effects.
+        // session before the title sets new effects (#1285).
         release_adaptive_triggers(handle, wrote, kind, bluetooth, reports.output);
         let why = 'pad: loop {
             if RELEASING.load(Ordering::Acquire) {
@@ -1488,39 +1935,65 @@ mod host {
             if event.is_null() {
                 break 'pad "no event";
             }
-            let wanted = request.speeds();
             let wanted_triggers = triggers();
             let lightbar = lightbar();
             let need_lightbar = lightbar.is_some() && lightbar != sent_lightbar;
-            if (wanted != sent || wanted_triggers != sent_triggers || need_lightbar)
+            let wanted_path = if wired_dualsense {
+                audio_path(super::super::haptics::speaker_live(), headphones)
+            } else {
+                AudioPath::Jack
+            };
+            let need_path = should_send_audio_path(wired_dualsense, sent_path, wanted_path);
+            let haptics_mode =
+                kind == Sony::DualSense && super::super::haptics::streaming(bluetooth);
+            if haptics_mode {
+                super::super::haptics::set_motors(wanted);
+            } else if sent_haptics_mode == Some(true) {
+                super::super::haptics::set_motors((0, 0));
+            }
+            let need_mode = sent_haptics_mode != Some(haptics_mode);
+            if (wanted != sent
+                || wanted_triggers != sent_triggers
+                || need_lightbar
+                || need_path
+                || need_mode)
                 && reports.output > 0
                 && !wrote.is_null()
-                && Instant::now() >= not_before
             {
                 let outgoing_triggers = resolve_trigger_transition(sent_triggers, wanted_triggers);
-                let report = rumble_report_with_lightbar(
+                sent = wanted;
+                sent_triggers = wanted_triggers;
+                sent_lightbar = lightbar;
+                sent_haptics_mode = Some(haptics_mode);
+                let mut report = output_report(
                     kind,
                     bluetooth,
                     reports.output,
-                    wanted.0,
-                    wanted.1,
+                    (!haptics_mode).then_some(wanted),
                     outgoing_triggers,
                     lightbar,
                 );
-                if write(handle, wrote, &report) {
-                    (sent, sent_triggers, sent_lightbar) = (wanted, wanted_triggers, lightbar);
-                    pause = AGAIN;
-                } else {
-                    not_before = Instant::now() + pause;
-                    pause = (pause * 2).min(Duration::from_secs(1));
-                    if !write_failed && !RELEASING.load(Ordering::Acquire) {
-                        write_failed = true;
-                        tracing::info!(
-                            pad = kind.name(),
-                            bluetooth,
-                            "a PlayStation pad rumble report did not go out"
-                        );
-                    }
+                if need_path {
+                    with_audio_path(&mut report, kind, bluetooth, wanted_path);
+                    sent_path = Some(wanted_path);
+                    tracing::info!(
+                        speaker = wanted_path == AudioPath::Speaker,
+                        headphones,
+                        "PlayStation pad audio: channels 1 and 2 to the {}",
+                        match wanted_path {
+                            AudioPath::Speaker => "speaker",
+                            AudioPath::Jack => "headphone jack",
+                        }
+                    );
+                }
+                if !write(handle, wrote, &report) && !write_failed && !RELEASING.load(Ordering::Acquire)
+                {
+                    write_failed = true;
+                    tracing::info!(
+                        pad = kind.name(),
+                        bluetooth,
+                        "a PlayStation pad rumble report did not go out"
+                    );
                 }
             }
             if RELEASING.load(Ordering::Acquire) {
@@ -1577,8 +2050,8 @@ mod host {
                 }
                 // Silent: whatever was held is not held any more, and the
                 // pad may be gone without the read failing.
-                touchpad.reset();
-                set(None, Some(None));
+                touchpad_tracker.reset();
+                set(None, [None; 2], Some(None));
                 if !full_reports(handle, kind, &mut reports.feature) {
                     // SAFETY: cancel the read and wait for it to end, so
                     // nothing writes into the input buffer once we return.
@@ -1590,20 +2063,23 @@ mod host {
                 }
             }
             let report = &reports.input[..got as usize];
+            if wired_dualsense {
+                headphones = headphones_in(kind, report, bluetooth);
+            }
             // The adapter without a pad: nothing held, and no pad listed.
             let mut pulse_update: Option<Option<(u32, Instant)>> = None;
             let state = if dongle && dongle_empty(report) {
-                touchpad.reset();
+                touchpad_tracker.reset();
                 pulse_update = Some(None);
                 Some(None)
             } else {
                 parse(kind, report, bluetooth).map(|mut state| {
+                    let touchpad_mode = crate::touchpad::mode();
                     if touchpad_mode != crate::touchpad::TouchpadMode::Off {
-                        let packets =
-                            crate::touchpad::parse_report(kind, report, bluetooth);
-                        let (create_held, click_held) = raw_clicks(kind, report, bluetooth);
+                        let packets = crate::touchpad::parse_report(kind, report, bluetooth);
+                        let (create_held, click_held) = super::raw_clicks(kind, report, bluetooth);
                         let now = Instant::now();
-                        let out = touchpad.update(
+                        let out = touchpad_tracker.update(
                             touchpad_mode,
                             &packets,
                             click_held,
@@ -1612,7 +2088,7 @@ mod host {
                             now,
                         );
                         if out.click_as_menu {
-                            apply_split_click(&mut state, create_held);
+                            super::apply_split_click(&mut state, create_held);
                         }
                         if out.clear_pulse {
                             pulse_update = Some(None);
@@ -1628,18 +2104,24 @@ mod host {
                 })
             };
             if let Some(state) = state
-                && let Some(asked) = set(state, pulse_update)
+                && let Some(asked) = set(state, touchpad(kind, report, bluetooth), pulse_update)
             {
-                request = asked;
+                wanted = asked;
             }
         };
+        if sent_haptics_mode == Some(true) {
+            super::super::haptics::set_motors((0, 0));
+        }
         if RELEASING.load(Ordering::Acquire) {
             if let Some(pad) = lock().iter_mut().find(|pad| pad.id == id) {
                 pad.releasing = true;
             }
             if reports.output > 0 && !wrote.is_null() {
-                let report =
+                let mut report =
                     release_report(kind, bluetooth, reports.output, sent_lightbar.is_some());
+                if wired_dualsense && sent_path != Some(AudioPath::Jack) {
+                    with_audio_path(&mut report, kind, bluetooth, AudioPath::Jack);
+                }
                 let _ = write(handle, wrote, &report);
             }
         }
@@ -1650,7 +2132,7 @@ mod host {
             "PlayStation pad disconnected"
         );
         // Release adaptive triggers before closing the HID handle so resistance
-        // does not stick until the pad is power-cycled.
+        // does not stick until the pad is power-cycled (#1285).
         release_adaptive_triggers(handle, wrote, kind, bluetooth, reports.output);
         on_pad_disconnected(id);
         // SAFETY: ours, and nothing uses them any more.
@@ -1730,8 +2212,9 @@ mod host {
         None
     }
 
-    /// The device paths of the HID devices present, without terminators.
-    pub(super) fn hid_paths() -> Vec<Vec<u16>> {
+    /// The device paths of the HID devices present, without terminators
+    /// (also [`super::super::generic`]'s scan).
+    pub(in super::super) fn hid_paths() -> Vec<Vec<u16>> {
         let mut paths = Vec::new();
         // SAFETY: plain queries into buffers we own; the list is destroyed
         // before returning.
@@ -1803,13 +2286,90 @@ mod host {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn the_speaker_path_report_selects_the_pad_speaker_like_linux() {
+        use super::{AudioPath, Sony, release_report, with_audio_path};
+        let mut r = release_report(Sony::DualSense, false, 48, false);
+        let before = r.clone();
+        with_audio_path(&mut r, Sony::DualSense, false, AudioPath::Speaker);
+        assert_eq!(r[1], before[1] | 0x80 | 0x20);
+        assert_eq!(r[1 + 5], 0x64);
+        assert_eq!(r[1 + 7], 0x30);
+        assert_eq!(r[2], before[2] | 0x80);
+        assert_eq!(r[1 + 37], 0x02);
+        assert_eq!(&r[3..5], &before[3..5]);
+        assert_eq!(&r[11..33], &before[11..33]);
+    }
+
+    #[test]
+    fn the_jack_path_report_puts_the_pad_back_to_its_default() {
+        use super::{AudioPath, Sony, release_report, with_audio_path};
+        let mut back = release_report(Sony::DualSense, false, 48, false);
+        with_audio_path(&mut back, Sony::DualSense, false, AudioPath::Jack);
+        assert_eq!(back[1] & 0x80, 0x80);
+        assert_eq!(back[1] & 0x20, 0);
+        assert_eq!(back[1 + 7], 0);
+        assert_eq!(back[2] & 0x80, 0);
+    }
+
+    #[test]
+    fn only_a_wired_dualsense_report_gets_an_audio_path() {
+        use super::{AudioPath, Sony, release_report, with_audio_path};
+        for (pad, bluetooth, length) in [
+            (Sony::DualSense, true, 78),
+            (Sony::DualShock4, false, 32),
+            (Sony::DualShock4, true, 78),
+        ] {
+            let before = release_report(pad, bluetooth, length, false);
+            let mut r = before.clone();
+            with_audio_path(&mut r, pad, bluetooth, AudioPath::Speaker);
+            assert_eq!(r, before, "{pad:?} bluetooth={bluetooth}");
+        }
+        let mut short = vec![0x02; 32];
+        with_audio_path(&mut short, Sony::DualSense, false, AudioPath::Speaker);
+        assert_eq!(short, vec![0x02; 32]);
+    }
+
+    #[test]
+    fn headphones_in_the_pad_keep_its_jack() {
+        use super::{AudioPath, Sony, audio_path, headphones_in};
+        let mut usb = vec![0u8; 64];
+        usb[0] = 0x01;
+        assert!(!headphones_in(Sony::DualSense, &usb, false));
+        usb[54] = 0x01;
+        assert!(headphones_in(Sony::DualSense, &usb, false));
+        let mut bt = vec![0u8; 78];
+        bt[0] = 0x31;
+        bt[55] = 0x03;
+        assert!(headphones_in(Sony::DualSense, &bt, true));
+        assert!(!headphones_in(Sony::DualShock4, &usb, false));
+        assert!(!headphones_in(Sony::DualSense, &usb[..40], false));
+        assert_eq!(audio_path(true, false), AudioPath::Speaker);
+        assert_eq!(audio_path(true, true), AudioPath::Jack);
+        assert_eq!(audio_path(false, false), AudioPath::Jack);
+    }
+
+    /// An effect the title keeps on one trigger leaves the other trigger
+    /// to `SetRumble`'s level; a trigger with an effect of its own keeps it.
+    #[test]
+    fn an_effect_on_one_trigger_leaves_the_other_to_its_level() {
+        use super::{Triggers, per_trigger};
+        let mut weapon = [0u8; 11];
+        weapon[..4].copy_from_slice(&[0x25, 0x44, 0x00, 0x07]);
+        let mut level = [0u8; 11];
+        level[0] = 0x26;
+        level[9] = 40;
+        let built = Triggers { left: [0; 11], right: weapon };
+        let levels = Triggers { left: level, right: level };
+        assert_eq!(per_trigger(built, levels), Triggers { left: level, right: weapon });
+        assert_eq!(per_trigger(Triggers::default(), levels), levels, "no effect: the levels");
+        assert_eq!(per_trigger(built, Triggers::default()), built, "no level: the effects");
+    }
+
+    #[test]
     fn a_playstation_pad_is_found_by_its_device_path() {
         use super::{Sony, in_path};
         let usb = r"\\?\HID#VID_054C&PID_0CE6&MI_03#8&1a2b3c&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
-        let bluetooth = concat!(
-            r"\\?\hid#{00001124-0000-1000-8000-00805f9b34fb}_vid&0002054c_pid&0ce6",
-            "#9&2b3c4d&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}",
-        );
+        let bluetooth = r"\\?\hid#{00001124-0000-1000-8000-00805f9b34fb}_vid&0002054c_pid&0ce6#9&2b3c4d&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
         let edge = r"\\?\HID#VID_054C&PID_0DF2#7&aa&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
         let ds4 = r"\\?\HID#VID_054C&PID_09CC#7&bb&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
         let xbox = r"\\?\HID#VID_045E&PID_0B13&IG_00#7&cc&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}";
@@ -1829,6 +2389,70 @@ mod tests {
     use super::*;
 
     #[test]
+    fn automatic_input_prefers_the_remapper_in_any_slot_and_falls_back_to_hid() {
+        let physical = PadState {
+            buttons: A,
+            ..PadState::default()
+        };
+        let remapped = PadState {
+            buttons: Y,
+            ..PadState::default()
+        };
+        let mut assigned = [None; crate::pad::PADS];
+        let none = [None; crate::pad::PADS];
+        let xinput = [None, None, Some(remapped), None];
+
+        assert_eq!(
+            slots(Mode::Auto, none, &mut assigned, || vec![(1, physical)])[0],
+            Some(physical)
+        );
+        assert_eq!(
+            slots(Mode::Auto, xinput, &mut assigned, || panic!(
+                "HID not needed"
+            )),
+            xinput
+        );
+        assert_eq!(
+            slots(Mode::Off, none, &mut assigned, || panic!("HID disabled")),
+            none
+        );
+        assert_eq!(
+            slots(Mode::Auto, none, &mut assigned, || vec![(2, physical)])[0],
+            Some(physical)
+        );
+    }
+
+    #[test]
+    fn a_surviving_hid_pad_keeps_its_slot_through_disconnect_and_reconnect() {
+        let a = PadState {
+            buttons: A,
+            ..PadState::default()
+        };
+        let b = PadState {
+            buttons: B,
+            ..PadState::default()
+        };
+        let x = PadState {
+            buttons: X,
+            ..PadState::default()
+        };
+        let xinput = [None, Some(x), None, None];
+        let mut assigned = [None; crate::pad::PADS];
+        assert_eq!(
+            slots(Mode::Both, xinput, &mut assigned, || vec![(7, a), (8, b)]),
+            [Some(a), Some(x), Some(b), None]
+        );
+        assert_eq!(
+            slots(Mode::Both, xinput, &mut assigned, || vec![(8, b)]),
+            [None, Some(x), Some(b), None]
+        );
+        assert_eq!(
+            slots(Mode::Both, xinput, &mut assigned, || vec![(8, b), (9, a)]),
+            [Some(a), Some(x), Some(b), None]
+        );
+    }
+
+    #[test]
     fn the_pairing_report_holds_the_address() {
         let mut pairing = [0u8; 20];
         pairing[0] = 0x09;
@@ -1837,6 +2461,23 @@ mod tests {
         // a pad that answered with nothing cannot be told apart
         assert_eq!(mac(&[0x09; 1]), None);
         assert_eq!(mac(&[0x09, 0, 0, 0, 0, 0, 0]), None);
+    }
+
+    #[test]
+    fn dualsense_contacts_decode_on_usb_and_bluetooth_without_clicks() {
+        let expected = Some(crate::touchpad::Finger {
+            id: 0x24, at: [0x650 as f32 / 1919.0, 0x305 as f32 / 1079.0],
+        });
+        for (bluetooth, id, offset) in [(false, 0x01, 33), (true, 0x31, 34)] {
+            let mut report = [0; 78];
+            report[0] = id;
+            report[offset..offset + 8].copy_from_slice(&[0x24, 0x50, 0x56, 0x30, 0x80, 0, 0, 0]);
+            assert_eq!(touchpad(Sony::DualSense, &report, bluetooth), [expected, None]);
+            report[offset + 4] = 0x42;
+            assert_eq!(touchpad(Sony::DualSense, &report, bluetooth)[1].unwrap().id, 0x42);
+            assert_eq!(touchpad(Sony::DualSense, &report[..offset + 7], bluetooth), [None; 2]);
+        }
+        assert_eq!(touchpad(Sony::DualSense, &[0x01; 64], true), [None; 2]);
     }
 
     #[test]
@@ -2027,6 +2668,41 @@ mod tests {
     }
 
     #[test]
+    fn haptics_mode_reports_leave_rumble_emulation_and_keep_triggers_and_lightbar() {
+        let triggers = Triggers {
+            right: [0x26, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+            left: [0x21, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0],
+        };
+        let usb = output_report(Sony::DualSense, false, 48, None, triggers, Some([3, 5, 7]));
+        assert_eq!(&usb[..5], &[0x02, 0x0C, 0x04, 0x00, 0x00]);
+        assert_eq!(&usb[11..22], &triggers.right);
+        assert_eq!(&usb[22..33], &triggers.left);
+        assert_eq!(&usb[45..48], &[3, 5, 7]);
+        let rumble = output_report(Sony::DualSense, false, 48, Some((0xFF00, 0x8000)), triggers, None);
+        assert_eq!(&rumble[..5], &[0x02, 0x0F, 0x00, 0x80, 0xFF]);
+        let bt = output_report(Sony::DualSense, true, 547, None, Triggers::default(), None);
+        assert_eq!(&bt[..7], &[0x31, 0x00, 0x10, 0x00, 0x00, 0x00, 0x00]);
+        assert_eq!(&bt[74..78], &crc32(&[&[0xA2], &bt[..74]]).to_le_bytes());
+        let ds4 = output_report(Sony::DualShock4, false, 32, None, Triggers::default(), None);
+        assert_eq!(ds4[1], 0x01);
+    }
+
+    #[test]
+    fn the_bluetooth_haptics_report_frames_its_samples_and_crc() {
+        let samples: [i8; HAPTICS_SAMPLES] = std::array::from_fn(|i| i as i8 - 32);
+        let r = haptics_report(0x1A, &samples, 547);
+        assert_eq!(r.len(), 547);
+        assert_eq!(r[0], 0x32);
+        assert_eq!(r[1], 0xA0);
+        assert_eq!(&r[2..13], &[0x91, 7, 0xFE, 0, 0, 0, 0, 0xFF, 0x1A, 0x92, 64]);
+        assert!(r[13..77].iter().zip(samples).all(|(&byte, sample)| byte == sample as u8));
+        assert!(r[77..138].iter().all(|&b| b == 0));
+        assert_eq!(&r[138..142], &crc32(&[&[0xA2], &r[..138]]).to_le_bytes());
+        assert!(r[142..].iter().all(|&b| b == 0));
+        assert_eq!(haptics_report(0, &samples, 0).len(), 142);
+    }
+
+    #[test]
     fn dualsense_reports_carry_trigger_effects() {
         let triggers = Triggers {
             right: [0x06, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
@@ -2048,6 +2724,24 @@ mod tests {
         let r = rumble_report(Sony::DualShock4, false, 32, 0, 0, triggers);
         assert_eq!(r[1], 0x01);
         assert!(r[2..].iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn trigger_levels_use_the_vibration_form_and_release_cleanly() {
+        let eff = vibration(1.0);
+        assert_eq!(eff[0], 0x26);
+        assert_eq!(&eff[1..3], &[0xFF, 0x03]);
+        assert_eq!(&eff[3..7], &[0xFF, 0xFF, 0xFF, 0x3F]);
+        assert_eq!(eff[9], 80);
+        assert_eq!(vibration(0.0), [0u8; 11]);
+
+        let active = Triggers {
+            left: eff,
+            right: [0u8; 11],
+        };
+        let released = resolve_trigger_transition(active, Triggers::default());
+        assert_eq!(released.left, effect_off());
+        assert_eq!(released.right, [0u8; 11]);
     }
 
     #[test]
@@ -2167,9 +2861,39 @@ mod tests {
         assert_eq!(parse_dualsense_mode(Some("0 ")), Mode::Off);
         assert_eq!(parse_dualsense_mode(Some(" off ")), Mode::Off);
         assert_eq!(parse_dualsense_mode(Some("1 ")), Mode::Both);
-        assert_eq!(parse_dualsense_mode(Some(" Native ")), Mode::Native);
-        assert_eq!(parse_dualsense_mode(Some("oops")), Mode::Auto);
 
+        assert!(parse_flag(Some("1")));
+        assert!(parse_flag(Some("1 ")));
+        assert!(parse_flag(Some(" true ")));
+        assert!(!parse_flag(Some("0 ")));
+        assert!(!parse_flag(None));
+
+        assert_eq!(parse_trigger_rumble(Some("wall")), TriggerRumble::Wall);
+        assert_eq!(parse_trigger_rumble(Some("wall ")), TriggerRumble::Wall);
+        assert_eq!(parse_trigger_rumble(Some(" WALL ")), TriggerRumble::Wall);
+        assert_eq!(parse_trigger_rumble(Some("0 ")), TriggerRumble::Off);
+        assert_eq!(parse_trigger_rumble(Some("1")), TriggerRumble::Vibrate);
+        assert_eq!(parse_trigger_rumble(None), TriggerRumble::Vibrate);
+
+        let wall = vibration_for_mode(1.0, TriggerRumble::Wall);
+        assert_eq!(wall[0], 0x21);
+        assert_eq!(wall[9], 0);
+        assert_eq!(vibration_for_mode(1.0, TriggerRumble::Off), [0u8; 11]);
+        let vib = vibration_for_mode(1.0, TriggerRumble::Vibrate);
+        assert_eq!(vib[0], 0x26);
+        assert_eq!(vib[9], 80);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn runtime_trigger_choice_can_go_from_off_to_standby() {
+        let old = LIVE_TRIGGERS.load(std::sync::atomic::Ordering::Acquire);
+        set_adaptive_triggers(false);
+        assert!(!enabled());
+        set_adaptive_triggers(true);
+        assert_eq!(trigger_setting(), TriggerSetting::Auto);
+        LIVE_TRIGGERS.store(old, std::sync::atomic::Ordering::Release);
+        sync_active_hooks();
     }
 
     #[test]
@@ -2197,20 +2921,15 @@ mod tests {
         assert_eq!(&ds4[..6], &[0x05, 0x01, 0x00, 0x00, 0x00, 0x00]);
     }
 
-    fn pads() -> Vec<(u64, PadState)> {
-        let mut out = Vec::new();
-        pads_into(&mut out);
-        out
-    }
-
     /// With a pad connected: sends the fixed test effect (feedback on the
     /// right trigger, a weapon stop on the left) for a few seconds. A pad that
     /// takes it is easy to tell from one that does not.
+    #[cfg(windows)]
     #[test]
-    #[ignore = "needs a pad: cargo test -p hustler-input connected_playstation_triggers -- --ignored --nocapture"]
+    #[ignore = "needs a pad: cargo test -p beer-hle connected_playstation_triggers -- --ignored --nocapture"]
     fn connected_playstation_triggers() {
         use std::time::{Duration, Instant};
-        // The setting is read once, and nothing else has asked yet.
+        // `test_mode` is read once, and nothing else has asked yet.
         // SAFETY: this test runs by itself; no other thread reads the environment.
         unsafe { std::env::set_var("LARP_DS_TRIGGERS", "2") };
         let found = Instant::now();
@@ -2223,17 +2942,20 @@ mod tests {
 
     #[test]
     fn zero_strength_vibration_releases_trigger_off() {
-        // Mode 0x26 with strength 0 must emit effect_off (0x05), not an
+        // #875: mode 0x26 with strength 0 must emit effect_off (0x05), not an
         // all-zones-enabled payload with force=0 (which DualSense latches stiff).
-        let zero_vib = crate::ps5_trigger::encode(crate::ps5_trigger::Trigger::Vibration {
+        let zero_vib = super::super::ps5_trigger::encode(super::super::ps5_trigger::Trigger::Vibration {
             position: 0,
             amplitude: 0,
             frequency: 40,
         });
         assert_eq!(zero_vib, effect_off());
+        // Sub-threshold scalar rumble rounding to force=0 must not emit mode 0x26/0x21.
+        assert_eq!(vibration_for_mode(0.05, TriggerRumble::Vibrate), [0u8; 11]);
+        assert_eq!(vibration_for_mode(0.05, TriggerRumble::Wall), [0u8; 11]);
         let active = Triggers {
             left: [0; 11],
-            right: zone_effect(0x26, 4, 54),
+            right: vibration(0.5),
         };
         let released = resolve_trigger_transition(active, Triggers::default());
         assert_eq!(released.right, effect_off());
@@ -2243,37 +2965,59 @@ mod tests {
     fn lightbar_color_parser_supports_off_and_named_presets() {
         assert_eq!(parse_lightbar_color("off"), Some([0, 0, 0]));
         assert_eq!(parse_lightbar_color(" OFF "), Some([0, 0, 0]));
-        assert_eq!(parse_lightbar_color("blue"), Some(LIGHTBAR_DEFAULT));
         assert_eq!(parse_lightbar_color("#FF0080"), Some([0xFF, 0x00, 0x80]));
         assert_eq!(parse_lightbar_color("red "), Some(title_presets::LIGHTBAR_RED));
         assert_eq!(parse_lightbar_color("invalid"), None);
     }
 
     #[test]
+    fn dualsense_setting_parsers_accept_the_menu_values() {
+        use super::super::ps5_trigger::Intensity;
+        assert_eq!(Intensity::parse(Some("0")), Some(Intensity::Off));
+        assert_eq!(Intensity::parse(Some("50")), Some(Intensity::Percent(50)));
+        assert_eq!(Intensity::parse(Some("100")), Some(Intensity::Strong));
+        assert_eq!(parse_trigger_rumble(Some("off")), TriggerRumble::Off);
+        assert_eq!(parse_trigger_rumble(Some("on")), TriggerRumble::Vibrate);
+        assert_eq!(parse_lightbar_color("off"), Some([0, 0, 0]));
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn shutdown_is_idempotent_uninitialized_and_through_disconnect_with_active_trigger() {
         use std::sync::atomic::Ordering;
         use std::time::{Duration, Instant};
 
-        let this = concat!(module_path!(), "::shutdown_is_idempotent_uninitialized_and_through_disconnect_with_active_trigger");
-        if !crate::alone(this, &[]) {
-            return;
+        let _guard = EFFECTS_IN_TESTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                RELEASING.store(false, Ordering::Release);
+                CONNECTED_NOW.store(false, Ordering::Release);
+                sync_active_hooks();
+                clear_effects();
+                super::super::haptics::reset_for_test();
+            }
         }
+        let _reset = Reset;
 
         // 1. Repeated shutdown when the PS5 backend was never initialized:
         //    idempotent, returns false, and never spawns the haptics thread.
         crate::shut_down();
         crate::shut_down();
         assert!(!stop_rumble());
-        assert!(!crate::haptics::player_started_for_test());
+        assert!(!super::super::haptics::player_started_for_test());
         assert_eq!(triggers(), Triggers::default());
 
         // Reset releasing flag for the active-trigger disconnect & shutdown scenarios.
         RELEASING.store(false, Ordering::Release);
-        crate::haptics::reset_for_test();
+        super::super::haptics::reset_for_test();
 
         // 2. Pad connects (partial init: state = None) while an adaptive trigger
         //    and dynamic lightbar are active, then disconnects mid-effect.
-        let weapon = crate::ps5_trigger::encode(crate::ps5_trigger::Trigger::Weapon {
+        let weapon = super::super::ps5_trigger::encode(super::super::ps5_trigger::Trigger::Weapon {
             start: 2,
             end: 6,
             strength: 8,
@@ -2310,7 +3054,7 @@ mod tests {
         //    (e.g. host_gpu_failed + PadReleaseGuard unwinding simultaneously):
         //    first shutdown wakes promptly on disconnect, second is a no-op.
         RELEASING.store(false, Ordering::Release);
-        crate::haptics::reset_for_test();
+        super::super::haptics::reset_for_test();
         host::insert_test_pad(9002, true);
         *HOOKED
             .lock()
@@ -2332,13 +3076,16 @@ mod tests {
         // Second and third shutdown calls (e.g. PadReleaseGuard drop) are idempotent.
         crate::shut_down();
         assert!(!stop_rumble());
+        // Late `set_levels` during shutdown must not repopulate trigger state.
+        set_levels(super::super::Feedback::current(), 1.0, 1.0);
         assert_eq!(triggers(), Triggers::default());
     }
 
     /// With a pad connected: rumbles each PlayStation pad for a second, then
     /// prints every change of state for `LARP_PAD_SECONDS` (default 20).
+    #[cfg(windows)]
     #[test]
-    #[ignore = "needs a pad: cargo test -p hustler-input connected_playstation_pads -- --ignored --nocapture"]
+    #[ignore = "needs a pad: cargo test -p beer-hle connected_playstation_pads -- --ignored --nocapture"]
     fn connected_playstation_pads() {
         use std::time::{Duration, Instant};
         let found = Instant::now();
@@ -2348,11 +3095,11 @@ mod tests {
         let ids: Vec<u64> = pads().iter().map(|&(id, _)| id).collect();
         eprintln!("PlayStation pads: {ids:?}");
         for &id in &ids {
-            rumble(id, crate::Feedback::current().motors(0xFFFF, 0x8000));
+            rumble(id, 0xFFFF, 0x8000);
         }
         std::thread::sleep(Duration::from_secs(1));
         for &id in &ids {
-            rumble(id, crate::feedback::Motors::default());
+            rumble(id, 0, 0);
         }
         let seconds = std::env::var("LARP_PAD_SECONDS")
             .ok()
@@ -2379,5 +3126,34 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(8));
         }
+    }
+
+    #[test]
+    fn psvr2_sense_pids_are_rejected_on_usb_and_bluetooth() {
+        use super::{SONY, Sony, in_path};
+        // PSVR2 Sense left (0x0E45) and right (0x0E46) must never match as DualSense (#140).
+        assert_eq!(Sony::of(SONY, 0x0E45), None);
+        assert_eq!(Sony::of(SONY, 0x0E46), None);
+        for path in [
+            r"\\?\HID#VID_054C&PID_0E45#8&1a2b3c&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}",
+            r"\\?\HID#VID_054C&PID_0E46#8&1a2b3c&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}",
+            r"\\?\hid#{00001124-0000-1000-8000-00805f9b34fb}_vid&0002054c_pid&0e45#9&2b3c4d&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}",
+            r"\\?\hid#{00001124-0000-1000-8000-00805f9b34fb}_vid&0002054c_pid&0e46#9&2b3c4d&0&0000#{4d1e55b2-f16f-11cf-88cb-001111000030}",
+        ] {
+            assert_eq!(in_path(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn wired_dualsense_always_sends_initial_jack_audio_path_when_speaker_is_off() {
+        use super::{AudioPath, audio_path, should_send_audio_path};
+        // When speaker is off (LARP_DS_SPEAKER=0), wanted path is Jack; first report MUST still
+        // send Jack so any controller left in Speaker mode is muted (#163).
+        let wanted = audio_path(false, false);
+        assert_eq!(wanted, AudioPath::Jack);
+        assert!(should_send_audio_path(true, None, wanted));
+        assert!(!should_send_audio_path(true, Some(AudioPath::Jack), wanted));
+        assert!(should_send_audio_path(true, Some(AudioPath::Speaker), wanted));
+        assert!(!should_send_audio_path(false, None, wanted));
     }
 }

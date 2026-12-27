@@ -88,6 +88,11 @@ pub(super) fn kept(device: &ID3D12Device, queue: &ID3D12CommandQueue, folder: Op
 /// `base` is where the build all of this is for is mapped, for good, and none of its code has run. Behind [`super::card`].
 pub unsafe fn install(base: usize, places: &Places) -> Result<(), String> {
     let card::Card { device, graphics, .. } = card::get().ok_or("PC renderer: there is no device")?;
+    // Ray Reconstruction: the title's own filters for mirrored light must not smooth what the model reads (only possible before the title runs).
+    if super::rr::on() && crate::dlss::ready() {
+        // SAFETY: by the contract of `install`.
+        unsafe { super::rr::filters_off(base) };
+    }
     let device = device.clone();
     let folder = folder(places);
     prepare::before_play(&device, places);

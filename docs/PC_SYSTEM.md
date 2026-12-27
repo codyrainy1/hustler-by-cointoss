@@ -65,10 +65,15 @@ Whoever has it open just then is waited for, up to three seconds; if it cannot b
 
 Most options are fields of the engine's own settings, for which the console's version has no menu. They go into every block of settings the engine is
 about to make current, the first one included. Some are ours: `frame_rate` also sets how long a frame takes (`render/frames.rs`), `display_mode` the
-window, `texture_detail`, `first_person` (F7), the people and cars in the streets, and the four effects of the screen that the engine has no setting
-for. The rest belong to things this program does not have yet: reflex, upscalers, frame generation, the high range. The log names those that are set.
+window, `texture_detail`, `first_person` (F7), the people and cars in the streets, the four effects of the screen that the engine has no setting
+for, `allow_tearing` (`render/screen.rs`), and the `dualsense` options (`crates/hustler-input`: haptics and their gain, the pad speaker and its
+gain, radio calls, PS5 fine shake, adaptive triggers, their strength and rumble, the adaptive speed limiter, the light bar, the touch pad gestures).
+Upscalers, frame generation, reflex, ray reconstruction (`render/rr.rs` with `dlss/`: `ray_reconstruction` makes guides from the engine's
+surfaces and camera and gives them to DLSS Ray Reconstruction; with the title's reflection filters patched at startup) and the high range
+(`render/bright.rs`) are read where they are used. Beer's raw ("crisp") reflections are not ported yet.
 
-**While the game runs** the player changes them in the menu (F10, `src/panels/`). Ours change by themselves. For the engine's own, the function its
+**While the game runs** the player changes them in the menu (F10, `src/panels/`), which has a page for the picture, one for the DualSense, one for
+the engine's own settings (those marked as untested) and one for the keys. Ours change by themselves. For the engine's own, the function its
 keeper of settings is asked by once a frame, whether there is anything to do (+0x4F6C90), gets a step before it: a copy of what is current with the
 new values in it goes to the keeper's own function for that, the way the console's menus would do it, and it makes them current when it is time. It is
 given one change at a time: while a former one still waits, the next one does too.
