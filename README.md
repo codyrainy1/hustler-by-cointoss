@@ -61,16 +61,16 @@ Get-ProcessMitigation -Name hustler.exe | Select-Object -ExpandProperty Aslr
 
 ## Which download should I pick?
 
-The current build (December 26, 2026, with Ray Reconstruction, the full DualSense page, Allow tearing and the frame-rate cap) is the dated ZIP for your CPU. Each ZIP is a **complete package** — download it, extract it, and run `SETUP.cmd` once. Setup asks for your game folder, builds `bin\hustler.exe` from your own game copy, saves `game-dir.txt`, then starts the game. No separate DLL download or renaming is needed.
+The current build (December 26, 2026, with Ray Reconstruction, the full DualSense page, Allow tearing and the frame-rate cap) is the ZIP for your CPU. Each ZIP is a **complete package** — download it, extract it, and run `SETUP.cmd` once. Setup asks for your game folder, builds `bin\hustler.exe` from your own game copy, saves `game-dir.txt`, then starts the game. No separate DLL download or renaming is needed.
 
 | Current package | CPU | Notes |
 | --- | --- | --- |
-| `hustler-by-cointoss-zen5-2026-12-26.zip` | AMD Zen 5 — Ryzen 9000 series desktop, Ryzen AI 300 series mobile, EPYC Turin | `hustler_game.dll` compiled with `-C target-cpu=znver5`. Fastest choice for Zen 5 only. |
-| `hustler-by-cointoss-zen4-2026-12-26.zip` | AMD Zen 4 — Ryzen 7000 series desktop and mobile, EPYC Genoa | `hustler_game.dll` compiled with `-C target-cpu=znver4`. Best choice for Ryzen 7000 (e.g. 7600, 7700X, 7800X3D, 7900X, 7950X3D). |
-| `hustler-by-cointoss-zen3-2026-12-26.zip` | AMD Zen 3 — Ryzen 5000 series desktop and mobile (e.g. 5600, 5800X3D, 5950X), EPYC Milan | `hustler_game.dll` compiled with `-C target-cpu=znver3`. Best choice for Ryzen 5000. |
-| `hustler-by-cointoss-avx2-2026-12-26.zip` | Intel Haswell (4th gen Core) and newer, AMD Zen 1–2 (Ryzen 1000–3000), or any CPU with AVX2 | `hustler_game.dll` compiled for `x86-64-v3` (AVX2, FMA, BMI1/2). **Pick this one if you are unsure.** |
+| `hustler-by-cointoss-zen5.zip` | AMD Zen 5 — Ryzen 9000 series desktop, Ryzen AI 300 series mobile, EPYC Turin | `hustler_game.dll` compiled with `-C target-cpu=znver5`. Fastest choice for Zen 5 only. |
+| `hustler-by-cointoss-zen4.zip` | AMD Zen 4 — Ryzen 7000 series desktop and mobile, EPYC Genoa | `hustler_game.dll` compiled with `-C target-cpu=znver4`. Best choice for Ryzen 7000 (e.g. 7600, 7700X, 7800X3D, 7900X, 7950X3D). |
+| `hustler-by-cointoss-zen3.zip` | AMD Zen 3 — Ryzen 5000 series desktop and mobile (e.g. 5600, 5800X3D, 5950X), EPYC Milan | `hustler_game.dll` compiled with `-C target-cpu=znver3`. Best choice for Ryzen 5000. |
+| `hustler-by-cointoss-avx2.zip` | Intel Haswell (4th gen Core) and newer, AMD Zen 1–2 (Ryzen 1000–3000), or any CPU with AVX2 | `hustler_game.dll` compiled for `x86-64-v3` (AVX2, FMA, BMI1/2). **Pick this one if you are unsure.** |
 
-The older `hustler-by-cointoss-zen5.zip`, `-zen4.zip` and `-avx2.zip` files are kept on the release unchanged (December 24 build); use the dated December 26 packages above for the latest features.
+All four ZIPs on the release are the current December 26, 2026 build; the older December 24 packages were replaced in place.
 
 **Do not use the Zen 5, Zen 4 or Zen 3 package on an older CPU** — its `hustler_game.dll` uses instructions older CPUs do not have and will crash. CPUs without AVX2 are not supported by these builds.
 
