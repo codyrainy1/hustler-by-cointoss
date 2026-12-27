@@ -258,6 +258,9 @@ fn tell(o: &Opt) {
         Target::DualSenseTriggerStrength => {
             hustler_input::dualsense::set_trigger_strength(value.map(|v| v.round().clamp(0.0, 100.0) as u8))
         }
+        Target::DualSenseTouchpadMap => {
+            hustler_input::dualsense::set_touchpad_map(value.map(|v| v != 0.0))
+        }
         Target::DualSenseSpeedLimiter => hustler_input::dualsense::set_speed_limiter(value.map(|v| v != 0.0)),
         Target::DualSenseHaptics => hustler_input::dualsense::set_haptics(value.map(|v| v != 0.0)),
         Target::DualSenseHapticsGain => hustler_input::dualsense::set_haptics_gain(value.map(|v| v as f32)),

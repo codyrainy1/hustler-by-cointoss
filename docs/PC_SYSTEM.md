@@ -67,7 +67,7 @@ Most options are fields of the engine's own settings, for which the console's ve
 about to make current, the first one included. Some are ours: `frame_rate` also sets how long a frame takes (`render/frames.rs`), `display_mode` the
 window, `texture_detail`, `first_person` (F7), the people and cars in the streets, the four effects of the screen that the engine has no setting
 for, `allow_tearing` (`render/screen.rs`), `weather_fix` and `rain_fix` (`engine/weather.rs`, `engine/rain.rs`), and the `dualsense` options (`crates/hustler-input`: haptics and their gain, the pad speaker and its
-gain, radio calls, PS5 fine shake, adaptive triggers, their strength and rumble, the adaptive speed limiter, the light bar, the touch pad gestures).
+gain, radio calls, PS5 fine shake, adaptive triggers, their strength and rumble, the adaptive speed limiter, the light bar, the touch pad gestures, and the touch pad map: one finger pans the map and two pinch it, on top of the map mouse in `mouselook.rs` and `menumouse.rs`).
 Upscalers, frame generation, reflex, ray reconstruction (`render/rr.rs` with `dlss/`: `ray_reconstruction` makes guides from the engine's
 surfaces and camera and gives them to DLSS Ray Reconstruction; with the title's reflection filters patched at startup) and the high range
 (`render/bright.rs`) are read where they are used. Beer's raw ("crisp") reflections are not ported yet.

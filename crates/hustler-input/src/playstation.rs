@@ -2075,30 +2075,28 @@ mod host {
             } else {
                 parse(kind, report, bluetooth).map(|mut state| {
                     let touchpad_mode = crate::touchpad::mode();
-                    if touchpad_mode != crate::touchpad::TouchpadMode::Off {
-                        let packets = crate::touchpad::parse_report(kind, report, bluetooth);
-                        let (create_held, click_held) = super::raw_clicks(kind, report, bluetooth);
-                        let now = Instant::now();
-                        let out = touchpad_tracker.update(
-                            touchpad_mode,
-                            &packets,
-                            click_held,
-                            crate::mouselook::map_active(),
-                            crate::held_out(),
-                            now,
-                        );
-                        if out.click_as_menu {
-                            super::apply_split_click(&mut state, create_held);
-                        }
-                        if out.clear_pulse {
-                            pulse_update = Some(None);
-                        }
-                        if out.pulse_buttons != 0 {
-                            pulse_update = Some(Some((
-                                out.pulse_buttons,
-                                now + crate::touchpad::PULSE_DURATION,
-                            )));
-                        }
+                    let packets = crate::touchpad::parse_report(kind, report, bluetooth);
+                    let (create_held, click_held) = super::raw_clicks(kind, report, bluetooth);
+                    let now = Instant::now();
+                    let out = touchpad_tracker.update(
+                        touchpad_mode,
+                        &packets,
+                        click_held,
+                        crate::mouselook::map_active(),
+                        crate::held_out(),
+                        now,
+                    );
+                    if out.click_as_menu {
+                        super::apply_split_click(&mut state, create_held);
+                    }
+                    if out.clear_pulse {
+                        pulse_update = Some(None);
+                    }
+                    if out.pulse_buttons != 0 {
+                        pulse_update = Some(Some((
+                            out.pulse_buttons,
+                            now + crate::touchpad::PULSE_DURATION,
+                        )));
                     }
                     Some(state)
                 })

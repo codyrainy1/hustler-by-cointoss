@@ -75,6 +75,12 @@ pub mod dualsense {
         super::playstation::set_lightbar(on);
     }
 
+    /// `ds_touchpad_map`: pan and pinch the map with the touchpad (Beer's
+    /// DualSense touchpad map). Independent of `ds_touchpad` gestures.
+    pub fn set_touchpad_map(on: Option<bool>) {
+        super::touchpad::set_map_enabled(on);
+    }
+
     /// `ds_touchpad`: 0 off, 1 on (D-pad swipes), 2 split (also right-half click as Menu).
     pub fn set_touchpad(mode: Option<u8>) {
         use super::touchpad::TouchpadMode;

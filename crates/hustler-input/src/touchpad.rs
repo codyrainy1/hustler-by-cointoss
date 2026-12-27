@@ -13,6 +13,9 @@
 //! - `on` / `1` / `auto` (default): gameplay 4-direction D-pad swipes. On the world map they do nothing.
 //! - `split`: everything in `on`, plus clicking the right half of the touchpad sends `MENU` while
 //!   clicking the left half (or clicking without touch) sends `VIEW`.
+//!
+//! The map pan/pinch gesture (Beer's `ds_touchpad_map`, `LARP_DS_TOUCHPAD_MAP`, default on)
+//! is separate from `LARP_DS_TOUCHPAD`: one finger pans the map, two pinch it.
 
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
@@ -105,6 +108,90 @@ pub(super) fn mode() -> TouchpadMode {
     static MODE: LazyLock<TouchpadMode> =
         LazyLock::new(|| parse_mode(std::env::var("LARP_DS_TOUCHPAD").ok().as_deref()));
     *MODE
+}
+
+/// The menu's override (`ds_touchpad_map`): 0 none, 1 off, 2 on.
+static MAP_OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Sets the map pan/pinch gesture (`ds_touchpad_map`) from the menu, at once.
+/// `None` returns to `LARP_DS_TOUCHPAD_MAP` and the default (`on`).
+pub(super) fn set_map_enabled(on: Option<bool>) {
+    MAP_OVERRIDE.store(
+        match on {
+            None => 0,
+            Some(false) => 1,
+            Some(true) => 2,
+        },
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+fn parse_map_enabled(raw: Option<&str>) -> bool {
+    !matches!(
+        raw.map(|v| v.trim().to_ascii_lowercase()).as_deref(),
+        Some("0" | "off" | "false" | "no" | "disabled")
+    )
+}
+
+pub(super) fn map_enabled() -> bool {
+    match MAP_OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
+    static MAP: LazyLock<bool> =
+        LazyLock::new(|| parse_map_enabled(std::env::var("LARP_DS_TOUCHPAD_MAP").ok().as_deref()));
+    *MAP
+}
+
+/// A one- or two-finger motion between two capacitive reports, as Beer's map
+/// pan/pinch reads the DualSense touchpad.
+#[derive(Debug, PartialEq)]
+enum Motion {
+    Pan { from: [f32; 2], to: [f32; 2] },
+    Pinch(f32),
+}
+
+fn motion(old: Fingers, new: Fingers) -> Option<Motion> {
+    // Contact IDs prevent a jump when a fresh finger replaces one in the same slot.
+    let mut old = old.into_iter().flatten();
+    let mut new = new.into_iter().flatten();
+    let (o, n) = (old.next()?, new.next()?);
+    match (old.next(), new.next()) {
+        (None, None) if o.id == n.id && o.at != n.at => Some(Motion::Pan {
+            from: o.at,
+            to: n.at,
+        }),
+        (Some(o2), Some(n2))
+            if (o.id == n.id && o2.id == n2.id) || (o.id == n2.id && o2.id == n.id) =>
+        {
+            let distance = |p: Finger, q: Finger| {
+                (p.at[0] - q.at[0]).hypot((p.at[1] - q.at[1]) * (1080.0 / 1920.0))
+            };
+            let before = distance(o, o2);
+            let after = distance(n, n2);
+            if before > 0.015 && after > 0.015 && before != after {
+                Some(Motion::Pinch((after / before).ln().clamp(-0.35, 0.35)))
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn fingers_of(frame: &TouchFrame) -> Fingers {
+    let w = f32::from(frame.width.saturating_sub(1).max(1));
+    let h = f32::from(frame.height.saturating_sub(1).max(1));
+    let norm = |pt: TouchPoint| Finger {
+        id: pt.id,
+        at: [
+            (f32::from(pt.x) / w).min(1.0),
+            (f32::from(pt.y) / h).min(1.0),
+        ],
+    };
+    let (first, second) = frame.active_pair();
+    [first.map(norm), second.map(norm)]
 }
 
 /// One active capacitive finger contact decoded from a 4-byte Sony touch point.
@@ -266,6 +353,7 @@ pub(super) struct TouchpadTracker {
     last_frame: Option<TouchFrame>,
     swipe: Option<SwipeState>,
     cooldown_until: Option<Instant>,
+    map_fingers: Fingers,
 }
 
 impl TouchpadTracker {
@@ -274,6 +362,7 @@ impl TouchpadTracker {
     }
 
     pub(super) fn reset(&mut self) {
+        crate::menumouse::clear_touchpad();
         *self = Self::default();
     }
 
@@ -287,7 +376,13 @@ impl TouchpadTracker {
         now: Instant,
     ) -> TouchOutput {
         let mut out = TouchOutput::default();
-        if mode == TouchpadMode::Off {
+        let map_gestures = map_open && map_enabled() && !settings_open;
+        if mode == TouchpadMode::Off && !map_gestures {
+            self.swipe = None;
+            self.map_fingers = [None; 2];
+            self.last_map_open = map_open;
+            self.last_clicked = touchpad_clicked;
+            crate::menumouse::clear_touchpad();
             return out;
         }
         if settings_open {
@@ -296,6 +391,8 @@ impl TouchpadTracker {
             self.last_clicked = touchpad_clicked;
             self.last_map_open = map_open;
             self.suppress_until_lift = true;
+            self.map_fingers = [None; 2];
+            crate::menumouse::clear_touchpad();
             out.clear_pulse = true;
             return out;
         }
@@ -303,7 +400,16 @@ impl TouchpadTracker {
         if map_open != self.last_map_open {
             self.last_map_open = map_open;
             self.swipe = None;
-            self.suppress_until_lift = true;
+            self.map_fingers = [None; 2];
+            crate::menumouse::clear_touchpad();
+            // Opening the map with a finger already down (or leaving the map
+            // with one down) waits for a fresh touch; opening it while no
+            // finger touches it starts listening at once.
+            let touching = packets
+                .as_slice()
+                .last()
+                .is_some_and(|f| f.first_active().is_some());
+            self.suppress_until_lift = !map_open || touching;
             out.clear_pulse = true;
         }
 
@@ -331,6 +437,8 @@ impl TouchpadTracker {
         if touchpad_clicked {
             self.swipe = None;
             self.suppress_until_lift = true;
+            self.map_fingers = [None; 2];
+            crate::menumouse::clear_touchpad();
             return out;
         }
 
@@ -341,20 +449,36 @@ impl TouchpadTracker {
                 self.swipe = None;
                 self.suppress_until_lift = false;
                 self.was_multitouch = false;
+                self.map_fingers = [None; 2];
                 continue;
             };
 
             if self.suppress_until_lift {
+                self.map_fingers = [None; 2];
                 continue;
             }
 
-            if !map_open {
-                if second.is_some() {
-                    self.was_multitouch = true;
-                    self.swipe = None;
-                } else if !self.was_multitouch {
-                    self.handle_gameplay_swipe(frame, p0, now, &mut out);
+            if map_open {
+                if map_enabled() {
+                    let fingers = fingers_of(&frame);
+                    match motion(self.map_fingers, fingers) {
+                        Some(Motion::Pan { from, to }) => crate::menumouse::touchpad_pan(from, to),
+                        Some(Motion::Pinch(log_ratio)) => crate::menumouse::touchpad_pinch(log_ratio),
+                        None => {}
+                    }
+                    self.map_fingers = fingers;
+                } else {
+                    self.map_fingers = [None; 2];
+                    crate::menumouse::clear_touchpad();
                 }
+                continue;
+            }
+
+            if second.is_some() {
+                self.was_multitouch = true;
+                self.swipe = None;
+            } else if !self.was_multitouch {
+                self.handle_gameplay_swipe(frame, p0, now, &mut out);
             }
         }
 
@@ -746,5 +870,105 @@ mod tests {
         assert!(out_menu.clear_pulse);
         assert!(!out_menu.click_as_menu);
         assert_eq!(out_menu.pulse_buttons, 0);
+    }
+
+    fn finger(id: u8, x: f32, y: f32) -> Option<Finger> {
+        Some(Finger { id, at: [x, y] })
+    }
+
+    #[test]
+    fn map_pan_uses_only_a_continuing_single_contact() {
+        assert_eq!(
+            motion([finger(1, 0.2, 0.3), None], [None, finger(1, 0.4, 0.35)]),
+            Some(Motion::Pan {
+                from: [0.2, 0.3],
+                to: [0.4, 0.35]
+            })
+        );
+        assert_eq!(
+            motion([finger(1, 0.2, 0.3), None], [finger(2, 0.4, 0.35), None]),
+            None
+        );
+        assert_eq!(
+            motion([finger(1, 0.2, 0.3), None], [finger(1, 0.4, 0.35), finger(2, 0.6, 0.3)]),
+            None
+        );
+        assert_eq!(
+            motion([finger(1, 0.2, 0.3), finger(2, 0.5, 0.3)], [finger(1, 0.4, 0.35), None]),
+            None
+        );
+    }
+
+    #[test]
+    fn map_pinch_uses_distance_regardless_of_slot_order_and_direction() {
+        let close = [finger(1, 0.35, 0.5), finger(2, 0.65, 0.5)];
+        let wide = [finger(2, 0.7, 0.5), finger(1, 0.3, 0.5)];
+        let Some(Motion::Pinch(out)) = motion(close, wide) else {
+            panic!("missing pinch")
+        };
+        let Some(Motion::Pinch(back)) = motion(wide, close) else {
+            panic!("missing reverse pinch")
+        };
+        assert!((out - (4.0_f32 / 3.0).ln()).abs() < 0.0001);
+        assert!((out + back).abs() < 0.0001);
+    }
+
+    #[test]
+    fn map_touchpad_pans_and_pinches_even_with_gestures_off() {
+        use crate::menumouse;
+        let mut tracker = TouchpadTracker::new();
+        let t0 = Instant::now();
+        menumouse::clear_touchpad();
+        let report = |p0, p1| parse_report(Sony::DualSense, &ds_usb_report(p0, p1), false);
+
+        // Map opens with no finger touching; gestures are Off but map gestures default on.
+        tracker.update(TouchpadMode::Off, &report(None, None), false, true, false, t0);
+        assert_eq!(menumouse::take_drag(), None);
+        // First touch only establishes the contact; the next report pans.
+        tracker.update(TouchpadMode::Off, &report(Some((1, 400, 540)), None), false, true, false, t0);
+        assert_eq!(menumouse::take_drag(), None);
+        tracker.update(TouchpadMode::Off, &report(Some((1, 800, 540)), None), false, true, false, t0);
+        let drag = menumouse::take_drag().expect("one-finger pan");
+        assert!((drag.prev_norm[0] - 400.0 / 1919.0).abs() < 0.0001);
+        assert!((drag.cur_norm[0] - 800.0 / 1919.0).abs() < 0.0001);
+        assert_eq!(drag.dy_px, 0);
+        assert!(drag.dx_px > 250);
+        assert_eq!(menumouse::take_pinch(), 0.0);
+
+        // A second finger turns it into a pinch: moving apart zooms in.
+        tracker.update(
+            TouchpadMode::Off,
+            &report(Some((1, 672, 540)), Some((2, 1247, 540))),
+            false,
+            true,
+            false,
+            t0,
+        );
+        assert_eq!(menumouse::take_pinch(), 0.0);
+        tracker.update(
+            TouchpadMode::Off,
+            &report(Some((1, 576, 540)), Some((2, 1343, 540))),
+            false,
+            true,
+            false,
+            t0,
+        );
+        let pinch = menumouse::take_pinch();
+        let expected = ((1343.0_f32 - 576.0) / (1247.0 - 672.0)).ln();
+        assert!((pinch - expected).abs() < 0.001, "pinch {pinch} vs {expected}");
+        assert!(pinch > 0.0);
+        // Lifting all fingers resets contacts and clears the map's press.
+        tracker.update(TouchpadMode::Off, &report(None, None), false, true, false, t0);
+        menumouse::clear_touchpad();
+    }
+
+    #[test]
+    fn map_enabled_parses_off_values() {
+        assert!(parse_map_enabled(None));
+        assert!(parse_map_enabled(Some("on")));
+        assert!(parse_map_enabled(Some("1")));
+        assert!(!parse_map_enabled(Some("off")));
+        assert!(!parse_map_enabled(Some("0")));
+        assert!(!parse_map_enabled(Some("false")));
     }
 }

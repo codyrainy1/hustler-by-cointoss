@@ -64,6 +64,10 @@ static HOVER_TAKEN: AtomicU64 = AtomicU64::new(0);
 static MAP_CURSOR_ACTIVE: AtomicBool = AtomicBool::new(false);
 static ZOOM_WHEEL: AtomicI32 = AtomicI32::new(0);
 static DRAG: Mutex<Option<DragStep>> = Mutex::new(None);
+/// Touchpad pan (`Option<DragStep>`) and accumulated pinch (`ln` ratio)
+/// waiting for the map: kept apart from the mouse so the touchpad can drive
+/// the map without making the cursor follow it.
+static TOUCH: Mutex<(Option<DragStep>, f32)> = Mutex::new((None, 0.0));
 
 fn lock<T>(m: &'static Mutex<T>) -> MutexGuard<'static, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -94,14 +98,46 @@ pub fn take_zoom_wheel() -> i32 {
     ZOOM_WHEEL.swap(0, Ordering::AcqRel)
 }
 
-/// The drag since it was last taken.
+/// The drag since it was last taken (mouse or touchpad).
 pub fn take_drag() -> Option<DragStep> {
-    lock(&DRAG).take()
+    let mouse = lock(&DRAG).take();
+    let touch = lock(&TOUCH).0.take();
+    mouse.or(touch)
+}
+
+/// The touchpad pinch since it was last taken (natural-log distance ratio).
+pub fn take_pinch() -> f32 {
+    let mut held = lock(&TOUCH);
+    std::mem::take(&mut held.1)
+}
+
+/// Discard any queued touchpad map gesture.
+pub(super) fn clear_touchpad() {
+    *lock(&TOUCH) = (None, 0.0);
+}
+
+/// One- or two-finger touchpad pan on the map, in client-normalized points.
+pub(super) fn touchpad_pan(from: [f32; 2], to: [f32; 2]) {
+    let mut held = lock(&TOUCH);
+    let start = held.0.as_ref().map_or(from, |step| step.prev_norm);
+    held.0 = Some(DragStep {
+        prev_norm: start,
+        cur_norm: to,
+        dx_px: ((to[0] - start[0]) * 1280.0).round() as i32,
+        dy_px: ((to[1] - start[1]) * 720.0).round() as i32,
+    });
+}
+
+/// Adds one touchpad pinch step (natural-log distance ratio), clamped.
+pub(super) fn touchpad_pinch(log_ratio: f32) {
+    let mut held = lock(&TOUCH);
+    held.1 = (held.1 + log_ratio).clamp(-1.0, 1.0);
 }
 
 fn clear_map_inputs() {
     ZOOM_WHEEL.store(0, Ordering::Relaxed);
     *lock(&DRAG) = None;
+    clear_touchpad();
 }
 
 /// Discard any gesture interrupted by focus loss or a panel of ours.
@@ -114,13 +150,18 @@ pub(super) fn cancel() {
 pub(super) fn on_pad_activity() {
     let was_cursor = MAP_CURSOR_ACTIVE.swap(false, Ordering::Relaxed);
     let had_wheel = ZOOM_WHEEL.swap(0, Ordering::Relaxed) != 0;
-    if !was_cursor && !had_wheel {
+    let had_touch = {
+        let held = lock(&TOUCH);
+        held.0.is_some() || held.1 != 0.0
+    };
+    if !was_cursor && !had_wheel && !had_touch {
         return;
     }
     let mut ui = lock(&UI);
     let mode = ui.mode;
     *ui = Ui { mode, ..Default::default() };
     *lock(&DRAG) = None;
+    clear_touchpad();
 }
 
 #[derive(Clone, Copy, Debug, Default)]

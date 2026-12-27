@@ -116,6 +116,8 @@ pub enum Target {
     DualSenseLightbar,
     /// Touchpad gestures on a DualSense: 0 off, 1 D-pad swipes, 2 split clicks.
     DualSenseTouchpad,
+    /// Touchpad map pan/pinch on a DualSense: 0 off, 1 on.
+    DualSenseTouchpadMap,
     /// Play the title's "Pad" group (route 6) sounds on the DualSense's own speaker: 0 off, 1 on.
     DualSenseSpeaker,
     /// Loudness of the DualSense speaker in dB: -24 to 24 (default 0).
@@ -163,6 +165,7 @@ impl Target {
             | Target::DualSenseHaptics
             | Target::DualSenseLightbar
             | Target::DualSenseTouchpad
+            | Target::DualSenseTouchpadMap
             | Target::DualSenseSpeaker
             | Target::DualSensePoliceRadio
             | Target::DualSensePs5Feel => Some("on"),
@@ -210,6 +213,7 @@ impl Target {
             | Target::DualSenseHapticsGain
             | Target::DualSenseLightbar
             | Target::DualSenseTouchpad
+            | Target::DualSenseTouchpadMap
             | Target::DualSenseSpeaker
             | Target::DualSenseSpeakerGain
             | Target::DualSensePoliceRadio
@@ -1037,6 +1041,16 @@ pub const SETTINGS: &[Setting] = &[
         about: "On: swipe the touchpad as a D-pad in play. Split: also click the right half for Select/Menu. Off: touches are ignored (the click still works as Back/View).",
         target: Target::DualSenseTouchpad,
         choices: TOUCHPAD_MODES,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "ds_touchpad_map",
+        page: Page::DualSense,
+        label: "DualSense touchpad map",
+        about: "Pan the map with one finger on the DualSense touchpad and pinch with two. Live. No effect on other controllers.",
+        target: Target::DualSenseTouchpadMap,
+        choices: SWITCH,
         when: When::Now,
         env: None,
     },
