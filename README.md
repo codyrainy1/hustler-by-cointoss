@@ -9,6 +9,7 @@ This repository contains source code and build tools. The **Releases** page has 
 - **DLSS** support with F10 / `settings.ini` options for Upscaler, Upscaler mode (Native / DLAA, Ultra Quality, Quality, Balanced, Performance, Ultra Performance), and DLSS preset (A–O, default E).
 - **DLSS Ray Reconstruction** (`ray_reconstruction = on` in `settings.ini` or F10 → Picture → Ray Reconstruction). Uses `nvngx_dlssd.dll` (included in `bin/dlss/`) with guides built from the engine's surfaces, camera and traced reflections. Works with the DLSS upscaler; set it before launching so the title's reflection spatial filter is turned off at startup.
 - **DualSense support ported from Beer 0.15.2** with its own F10 page and `[dualsense]` settings: haptics and gain, adaptive triggers and strength (0–100%), trigger rumble (Vibrate / Wall / Off), Adaptive Speed Limiter, lightbar, touchpad gestures, controller speaker and gain, radio calls through the speaker, and PS5 fine shake (engine/road haptics and pad shake). No effect on other controllers.
+- **Weather and rain fixes** ported from Visix/Larp (on by default in F10 -> Picture as **Rain fix** and **Weather fix**): rainy weathers that bring clouds without drops get the game's own rain (the sky and drops follow the rain), and weather a mission left locked is released while the season moves on with the story. Rain fix (`rain_fix`) applies live; Weather fix (`weather_fix`) places its hooks at startup. `LARP_RAIN_FIX=0` / `LARP_WEATHER_FIX=0` turn them off.
 - **Allow tearing** toggle in F10 → Picture (`allow_tearing`), applied live. On by default; when the display supports DXGI tearing, presents may tear instead of waiting for the screen's refresh. Off makes every present wait for the refresh.
 - **Frame-rate cap** choices 20 / 30 / 40 / 50 / 60 / 75 / 90 / 120 / 144 / 165 / 240 / unlimited in F10 → Picture (`frame_rate`). The F9 numbers page shows the current cap and `[` / `]` change it without opening F10.
 - **Skodar FrameGen** backend (`Frame generator = dlss` or `skodar`) using Streamline's proxy swap chain and device queue for DLSS frame generation.
@@ -61,7 +62,7 @@ Get-ProcessMitigation -Name hustler.exe | Select-Object -ExpandProperty Aslr
 
 ## Which download should I pick?
 
-The current build (December 26, 2026, with Ray Reconstruction, the full DualSense page, Allow tearing and the frame-rate cap) is the ZIP for your CPU. Each ZIP is a **complete package** — download it, extract it, and run `SETUP.cmd` once. Setup asks for your game folder, builds `bin\hustler.exe` from your own game copy, saves `game-dir.txt`, then starts the game. No separate DLL download or renaming is needed.
+The current build (December 26, 2026, with Ray Reconstruction, the full DualSense page, weather and rain fixes, Allow tearing and the frame-rate cap) is the ZIP for your CPU. Each ZIP is a **complete package** — download it, extract it, and run `SETUP.cmd` once. Setup asks for your game folder, builds `bin\hustler.exe` from your own game copy, saves `game-dir.txt`, then starts the game. No separate DLL download or renaming is needed.
 
 | Current package | CPU | Notes |
 | --- | --- | --- |
@@ -91,7 +92,7 @@ If you prefer the manual steps: run `MAKE.cmd` once, then `START.cmd`.
 
 Open F10 in game. The menu has pages for **Picture**, **DualSense**, **The engine's own**, and **Keys and mouse**.
 
-- **Picture**: HDR, Resolution, Upscaler, Upscaler mode, DLSS preset, Ray Reconstruction, Frame generation, Frame generator, NVIDIA Reflex, Frame-rate cap, Allow tearing, and the other picture options. Upscaler mode, DLSS preset, Frame generation, NVIDIA Reflex, Ray Reconstruction, Allow tearing and Frame-rate cap apply live; Upscaler on/off, Frame generator, HDR and Resolution take effect at the **next start**. Ray Reconstruction turns off the title's reflection spatial filter only at startup, so enable it before launching for full effect.
+- **Picture**: HDR, Resolution, Upscaler, Upscaler mode, DLSS preset, Ray Reconstruction, Frame generation, Frame generator, NVIDIA Reflex, Frame-rate cap, Rain fix, Weather fix, Allow tearing, and the other picture options. Upscaler mode, DLSS preset, Frame generation, NVIDIA Reflex, Ray Reconstruction, Rain fix, Allow tearing and Frame-rate cap apply live; Upscaler on/off, Frame generator, Weather fix, HDR and Resolution take effect at the **next start**. Ray Reconstruction turns off the title's reflection spatial filter only at startup, so enable it before launching for full effect.
 - **DualSense**: haptics and gain, adaptive triggers and trigger strength, trigger rumble, speed limiter, lightbar, touchpad gestures, speaker and speaker gain, radio calls, and PS5 fine shake. All apply live.
 - **F9** cycles the numbers overlay; on its "everything" page the frame-rate cap is shown and `[` / `]` step it.
 

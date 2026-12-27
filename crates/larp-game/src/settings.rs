@@ -95,6 +95,10 @@ pub enum Target {
     /// display allows tearing (DXGI tearing): 0 off, 1 on (default; same as
     /// `LARP_VSYNC=1` holds the refresh instead).
     AllowTearing,
+    /// Restore the game's own rain for rainy weathers that bring clouds without drops (default on).
+    RainFix,
+    /// Release weather a mission left locked and move the season on with the story (default on).
+    WeatherFix,
     /// Forward the title's PS5 adaptive-trigger effects, the R2 vehicle
     /// notch and PS5 rumble curve to a PlayStation pad: 0 off, 1 on.
     DualSenseTriggers,
@@ -152,6 +156,8 @@ impl Target {
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity | Target::PanelScale => Some("100%"),
             Target::PanelSide => Some("right"),
             Target::AllowTearing
+            | Target::RainFix
+            | Target::WeatherFix
             | Target::DualSenseTriggers
             | Target::DualSenseSpeedLimiter
             | Target::DualSenseHaptics
@@ -195,6 +201,8 @@ impl Target {
             | Target::PanelScale
             | Target::PanelSide
             | Target::AllowTearing
+            | Target::RainFix
+            | Target::WeatherFix
             | Target::DualSenseTriggers
             | Target::DualSenseTriggerStrength
             | Target::DualSenseSpeedLimiter
@@ -940,6 +948,26 @@ pub const SETTINGS: &[Setting] = &[
         target: Target::AllowTearing,
         choices: SWITCH,
         when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "rain_fix",
+        page: Page::Picture,
+        label: "Rain fix",
+        about: "Rain that falls: most of the game's rain weathers bring the clouds and no drops, and this gives them the game's own rain of their kind. Story missions keep the game's weather. Rain takes some of the card's time while it falls. Game build 1.0.2.1 only.",
+        target: Target::RainFix,
+        choices: SWITCH,
+        when: When::Now,
+        env: None,
+    },
+    Setting {
+        key: "weather_fix",
+        page: Page::Picture,
+        label: "Weather fix",
+        about: "Lets go of weather a mission left locked and moves the season on with the story (it can stay on the first chapter's winter). The season is kept in your saves, also with this off again. Game build 1.0.2.1 only.",
+        target: Target::WeatherFix,
+        choices: SWITCH,
+        when: When::Start("the weather hooks are placed once at startup"),
         env: None,
     },
     Setting {

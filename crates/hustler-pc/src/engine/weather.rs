@@ -10,11 +10,11 @@
 //! at runtime from the title's own loaded in-memory `SetEntry` / `CycleEntry` /
 //! `DayPattern` tables — no title data tables or asset strings are embedded.
 //!
-//! Opt-in: the fixes are installed only when `LARP_WEATHER_FIX=1` and this
-//! build has a weather hook table (`larp_game::hooks::Hooks::weather`). They
-//! are not installed, and no state of theirs is armed, otherwise.
+//! On by default (the `weather_fix` option; `LARP_WEATHER_FIX=0` leaves them out), on a build that
+//! has a weather hook table (`larp_game::hooks::Hooks::weather`). They are not installed, and no
+//! state of theirs is armed, otherwise.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -36,12 +36,13 @@ struct At {
 
 static AT: OnceLock<At> = OnceLock::new();
 
-pub(super) fn installed() -> bool {
-    AT.get().is_some()
-}
-
 fn at() -> &'static At {
     AT.get().expect("weather hooks installed before title runs")
+}
+
+/// Whether the weather hooks were placed (they own the dynamic weather update hook).
+pub(super) fn installed() -> bool {
+    AT.get().is_some()
 }
 
 // Original trampolines populated by `larp_loader::detour`.
@@ -952,7 +953,8 @@ extern "system" fn hook_update_dynamic() {
     let orig: extern "system" fn() =
         unsafe { std::mem::transmute(ORIG_UPDATE_DYNAMIC.load(Ordering::Acquire)) };
     orig();
-    // SAFETY: still on the title thread, immediately after its dynamic update.
+    // The rain fix shares this hook (`crate::rain`).
+    // SAFETY: the title's weather thread, right after its update.
     unsafe { super::rain::tick() };
 
     unsafe {
@@ -1092,17 +1094,38 @@ extern "system" fn hook_update_dynamic() {
 // Installation
 // ---------------------------------------------------------------------------
 
-/// Whether `LARP_WEATHER_FIX` asks for the fixes: opt-in, only when it is `1`.
+/// Whether `LARP_WEATHER_FIX`, where it is set, asks for the fixes: only when it is `1`.
 ///
 /// The fixes patch a module of the title in memory and arm a season sync and a
-/// watchdog of their own, so they stay off until the user asks for them.
+/// watchdog of their own, so any other value leaves them out.
 fn parse_enabled(value: Option<&str>) -> bool {
     value.is_some_and(|v| v.trim() == "1")
 }
 
+/// What the player asks for in F10: 0 nothing, 1 off, 2 on.
+static ASKED: AtomicU8 = AtomicU8::new(0);
+
+pub fn set(on: Option<bool>) {
+    ASKED.store(on.map_or(0, |on| 1 + u8::from(on)), Ordering::Release);
+}
+
+fn asked() -> Option<bool> {
+    match ASKED.load(Ordering::Acquire) {
+        0 => None,
+        n => Some(n == 2),
+    }
+}
+
+/// On unless turned off: the F10 setting if it was chosen, else `LARP_WEATHER_FIX`
+/// (`1` on, any other value off), else on.
 fn env_enabled() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| parse_enabled(std::env::var("LARP_WEATHER_FIX").ok().as_deref()))
+    if let Some(on) = asked() {
+        return on;
+    }
+    match std::env::var("LARP_WEATHER_FIX").ok() {
+        Some(v) => parse_enabled(Some(v.as_str())),
+        None => true,
+    }
 }
 
 /// Atomically places the 1 byte patch + 10 detours; if ANY site fails to patch
@@ -1159,15 +1182,15 @@ unsafe fn restore_code_bytes(target: usize, orig: &[u8]) {
 
 /// Installs the dynamic weather and season fixes in the mapped image at `base`
 /// if this build has a weather hook table (`larp_game::hooks::Hooks::weather`).
-/// Call before the title runs.
-pub(super) fn install(base: usize) {
+/// Call before the title runs. Whether the hooks are placed.
+pub(super) fn install(base: usize) -> bool {
     if !env_enabled() {
-        tracing::debug!("weather: not installed (LARP_WEATHER_FIX=1 installs the fixes)");
-        return;
+        tracing::debug!("weather: not installed (the Weather fix option or LARP_WEATHER_FIX has it off)");
+        return false;
     }
     let Some(w) = larp_game::hooks::hooks(crate::title::BUILD).and_then(|h| h.weather) else {
         tracing::debug!("weather: no hook table for this build");
-        return;
+        return false;
     };
 
     // Nothing is placed unless every one of the eleven sites is this build's
@@ -1197,7 +1220,7 @@ pub(super) fn install(base: usize) {
                 "weather: title+{rva:#x} ({name}) is not the shape this table has for this build; \
                  the weather fix is left out"
             );
-            return;
+            return false;
         }
     }
 
@@ -1279,9 +1302,11 @@ pub(super) fn install(base: usize) {
             // Publish `AT` ONLY after all 11 hooks succeed atomically.
             let _ = AT.set(At { w, base });
             tracing::info!("weather: dynamic weather & season fixes installed ({placed}/11 hooks)");
+            true
         }
         Err(why) => {
             tracing::warn!("weather: {why}; weather fix left disabled");
+            false
         }
     }
 }
@@ -1290,10 +1315,9 @@ pub(super) fn install(base: usize) {
 mod tests {
     use super::{AT, AtomicUsize, Ordering, install_all_atomic, parse_enabled};
 
-    /// The fixes are opt-in: unset, and everything but `1`, leaves the title
-    /// exactly as it is.
+    /// Of the variable only `1` asks for the fixes; without it the option has the word.
     #[test]
-    fn weather_fix_is_opt_in() {
+    fn the_weather_variable_takes_only_1() {
         assert!(!parse_enabled(None));
         assert!(!parse_enabled(Some("")));
         assert!(!parse_enabled(Some("0")));

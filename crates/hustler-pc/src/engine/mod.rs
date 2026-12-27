@@ -27,6 +27,16 @@ mod weather;
 pub use small::leave_out_levels;
 
 /// Asks the engine to rebuild its picture buffers after a live size change.
+/// The Weather fix row: the hooks are placed once, before the title runs.
+pub(crate) fn set_weather_fix(on: Option<bool>) {
+    weather::set(on);
+}
+
+/// The Rain fix row: live, read on the title's weather thread.
+pub(crate) fn set_rain_fix(on: Option<bool>) {
+    rain::set(on);
+}
+
 pub(crate) fn request_reset() {
     small::request_reset();
 }
@@ -92,7 +102,7 @@ pub unsafe fn install(base: usize) -> Result<(), String> {
         crowds::install(base, hooks)?;
         rain_range::install(base, hooks)?;
     }
-    // (These two only if they are asked for: `LARP_WEATHER_FIX=1`, `LARP_RAIN_FIX=1` or the setting.)
+    // On by default; the F10 settings (`weather_fix`, `rain_fix`) or `LARP_WEATHER_FIX=0` / `LARP_RAIN_FIX=0` turn them off.
     weather::install(base);
     rain::install(base, weather::installed());
     tracing::info!("the engine: every change is in place");
