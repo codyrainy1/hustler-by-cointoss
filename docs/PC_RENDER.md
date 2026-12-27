@@ -128,7 +128,9 @@ six frames after the last one went (frames that count, see below). It is card me
   and the picture was blurred, dark, and took up to five times as long. The log's `space:` line counts what is named and which buffers lie with
   others; `LARP_PC_RENDER_SPACE=1` writes down each (`vtest\named_memory.py` reads that).
 * **Memory goes back.** Granules are dealt out of heaps of 4 MiB, the first heaps first; one that nothing was in for 300 frames or five seconds
-  goes back to the card (all but twelve), and at once when the card's memory is short. Places in the windows still show a heap's tiles after their buffers went, so before a heap goes those are pointed at
+  goes back to the card (all but twelve), and at once when the card's memory is short. Textures nobody shows normally go before the reserve of
+  1 GiB, but up to 384 MiB of them stay while 256 MiB of the card is free (ported from Visix Hustler; `LARP_KEPT_FLOOR_MB`, 0 turns it off) —
+  on a card of 8 GB none stayed before, and they were read and laid out again and again. Places in the windows still show a heap's tiles after their buffers went, so before a heap goes those are pointed at
   nothing: they read as noughts, and no stray read finds memory that is somebody else's or nobody's. The field that structures for rays lie in
   does the same with blocks of 2 MiB (`field.rs`). (Until 12-22 nothing went back: at 2560x1440 a trip from the street to the beach left 3.5 GB of
   heaps for 1.4 GB of buffers and 1.6 GB for 0.2 GB of structures, the card's 12 GB ran over, and the game went at 3 to 5 frames a second.)

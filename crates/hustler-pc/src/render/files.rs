@@ -38,6 +38,11 @@ pub(crate) use super::handles::is_handle;
 const FRAMES: u64 = 6;
 /// Of the card's memory, what textures nobody shows leave to everybody else.
 const RESERVE: u64 = 1 << 30;
+/// Of the card's memory, how much textures nobody shows may keep even when it is nearly full, as long as [`CLOSE`] stays free.
+/// (Ported from Visix Hustler: on a card of 8 GB none stayed before, and they were read and laid out again and again.)
+const FLOOR: u64 = 384 << 20;
+/// How much of the card's memory stays free for everything else while [`FLOOR`] applies.
+const CLOSE: u64 = 256 << 20;
 /// The same if Windows does not say how much there is: bytes of such textures.
 const UNTOLD: u64 = 1 << 30;
 /// Bytes of loaded textures that wait for a thread to lay them out. (Past it whoever brings one does it himself.)
@@ -53,6 +58,24 @@ const ROUND: Duration = Duration::from_millis(250);
 const ROUND_BYTES: u64 = 8 << 20;
 /// Frames after which one of them that no slot shows is forgotten.
 const ALONE: u64 = 600;
+
+/// How many bytes of textures nobody shows may stay on the card: what is past the reserve and is not needed by others, or
+/// up to `floor` while [`CLOSE`] of the card stays free (Visix Hustler's kept floor).
+fn may_stay(budget: u64, others: u64, floor: u64) -> u64 {
+    let plenty = budget.saturating_sub(RESERVE).saturating_sub(others);
+    let least = floor.min(budget.saturating_sub(CLOSE).saturating_sub(others));
+    plenty.max(least)
+}
+
+/// `LARP_KEPT_FLOOR_MB`: how much may stay while the card is nearly full; 0 turns it off, the most is 4096.
+fn floor_from(value: Option<&str>) -> u64 {
+    value.and_then(|v| v.trim().parse::<u64>().ok()).map_or(FLOOR, |mib| mib.min(4096) << 20)
+}
+
+fn floor() -> u64 {
+    static MOST: OnceLock<u64> = OnceLock::new();
+    *MOST.get_or_init(|| floor_from(std::env::var("LARP_KEPT_FLOOR_MB").ok().as_deref()))
+}
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -1184,7 +1207,7 @@ impl Files {
         let kept = books.store.kept_bytes;
         let most = budget.map_or(UNTOLD, |(budget, used)| {
             let others = used.saturating_sub(spare + kept);
-            budget.saturating_sub(RESERVE).saturating_sub(others)
+            may_stay(budget, others, floor())
         });
         let gone = books.store.trim(most);
         self.counts.trimmed.fetch_add(gone, Relaxed);
@@ -1584,6 +1607,38 @@ impl Files {
                 p.left = true;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod kept_floor_tests {
+    use super::*;
+
+    const MIB: u64 = 1 << 20;
+
+    /// (The numbers are those of a card of 8 GB, of which Windows gives 7,122 MiB.)
+    #[test]
+    fn some_that_nobody_shows_stay_on_a_small_card_too() {
+        let budget = 7122 * MIB;
+        // At play: past the reserve, but not full.
+        assert_eq!(may_stay(budget, 6400 * MIB, FLOOR), FLOOR);
+        assert_eq!(may_stay(budget, 6400 * MIB, 0), 0);
+        // Close to the limit there is less for them, at it nothing.
+        assert_eq!(may_stay(budget, 6600 * MIB, FLOOR), 266 * MIB);
+        assert_eq!(may_stay(budget, 6900 * MIB, FLOOR), 0);
+        assert_eq!(may_stay(budget, 8200 * MIB, FLOOR), 0);
+        // A large card has what it had.
+        assert_eq!(may_stay(16000 * MIB, 6000 * MIB, FLOOR), (16000 - 6000) * MIB - RESERVE);
+    }
+
+    #[test]
+    fn the_kept_floor_is_read_from_the_environment_within_bounds() {
+        assert_eq!(floor_from(None), FLOOR);
+        assert_eq!(floor_from(Some("0")), 0);
+        assert_eq!(floor_from(Some("1024")), 1024 * MIB);
+        assert_eq!(floor_from(Some(" 90 ")), 90 * MIB);
+        assert_eq!(floor_from(Some("9999")), 4096 * MIB);
+        assert_eq!(floor_from(Some("nonsense")), FLOOR);
     }
 }
 
