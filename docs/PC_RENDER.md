@@ -643,7 +643,6 @@ by never making the swap chain for tearing in the first place.
 | `LARP_LOADING_FPS=<fps>` | loading screens and main menu are held to this many pictures a second (60 by default, 0 off) |
 | `LARP_HAIR_TILE_SHADOWS=0` | the `hair_tile_shadows` startup default is off |
 | `LARP_JOB_FUTEX=0` | the SysDependency workers' user-space sleep is off (the title's events) |
-| `LARP_JOB_WORKERS=0` | J-BOX's idle-before-poll patch on the workers is off |
 | `LARP_PC_RENDER_EVERY=<frames>` | how often the counts are logged |
 | `LARP_PC_RENDER_LATE_FILES=<ms>` | every texture of the files comes so much later (to find work that does not wait for one) |
 | `LARP_PC_RENDER_LATE_FRAMES=<ms>` | the data of every frame is copied so much later (to find work that does not wait for it) |

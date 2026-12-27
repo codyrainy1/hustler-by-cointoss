@@ -97,7 +97,7 @@ given one change at a time: while a former one still waits, the next one does to
 |---|---|
 | `threads` | eight recording threads instead of five, above normal priority (Tequila) |
 | `jobs` | workers look a moment longer for the next job before they sleep (below) |
-| `futex`, `joinwake` | SysDependency workers sleep on a user-space word instead of a system event, woken only for the work there is (Tequila 0.7.2 via LarpSandwich Native; `LARP_JOB_FUTEX=0` off); J-BOX's idle-before-poll patch is placed first (`LARP_JOB_WORKERS=0` off) |
+| `futex`, `joinwake` | SysDependency workers sleep on a user-space word instead of a system event, woken only for the work there is (Tequila 0.7.2 via LarpSandwich Native; `LARP_JOB_FUTEX=0` off) |
 | `spins`, `hotspots` | spin locks and the job queue give way instead of hammering each other, and three engine hot spots do the same work in fewer cycles (a locked add for 44 reference counts, a faster scan of a 2,248-place table, a shift for a division by 4) - Tequila 0.7.2 via LarpSandwich Native; each has its own `LARP_*` switch in the source |
 | `hair` | the hair shadow fix (`hair_tile_shadows`, `LARP_HAIR_TILE_SHADOWS=0` changes the startup default) |
 | `ranges`, `tables` | two races between recording threads that a PC's speed brings out |

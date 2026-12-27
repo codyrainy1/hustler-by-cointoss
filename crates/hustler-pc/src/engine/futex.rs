@@ -302,32 +302,8 @@ pub(super) fn install(blake3_hex: &str, base: usize) -> bool {
         tracing::debug!("SysDependency futex: none for this build");
         return false;
     }
-    // J-BOX CPU optimization (j-group9013850/J-BOX, GPL-3.0-or-later): install idle-before-poll lost-wakeup patch
-    // (+0x221_C381) before the futex wait stub (+0x221_C3B9) so workers mark idle before polling queues.
-    if parse_default_on(
-        std::env::var("JBOX_JOB_WORKERS")
-            .ok()
-            .or_else(|| std::env::var("LARP_JOB_WORKERS").ok())
-            .as_deref(),
-    ) {
-        const EXPECT: &[u8] = &[
-            0x48, 0x8b, 0x4f, 0x30, 0x48, 0x85, 0xc9, 0x74, 0x0e, 0xe8, 0x61, 0x16, 0xb8, 0x02,
-            0x48, 0x85, 0xc0, 0x0f, 0x85, 0x12, 0, 0, 0, 0x31, 0xc0, 0x87, 0x46, 0x10,
-            0x48, 0x89, 0xf9, 0xe8, 0x4b, 0x16, 0xb8, 0x02, 0x48, 0x85, 0xc0, 0x74, 0x0f,
-            0x48, 0x89, 0xc3, 0xc7, 0x46, 0x10, 1, 0, 0, 0,
-        ];
-        const WRITE: &[u8] = &[
-            0x31, 0xc0, 0x87, 0x46, 0x10,
-            0x48, 0x8b, 0x4f, 0x30, 0x48, 0x85, 0xc9, 0x74, 0x0e, 0xe8, 0x5c, 0x16, 0xb8, 0x02,
-            0x48, 0x85, 0xc0, 0x0f, 0x85, 0x0d, 0, 0, 0,
-            0x48, 0x89, 0xf9, 0xe8, 0x4b, 0x16, 0xb8, 0x02, 0x48, 0x85, 0xc0, 0x74, 0x0f,
-            0x48, 0x89, 0xc3, 0xc7, 0x46, 0x10, 1, 0, 0, 0,
-        ];
-        match unsafe { larp_loader::patch(base + 0x221_C381, EXPECT, WRITE) } {
-            Ok(()) => tracing::info!("SysDependency workers: J-BOX idle-before-poll patch installed"),
-            Err(e) => tracing::warn!("SysDependency workers: patch skipped: {e}"),
-        }
-    }
+    // (J-BOX's idle-before-poll patch at 0x221_C381 expects a different layout than this title's code at that
+    // place: its conditional jump goes backwards here, so the patch is not placed.)
     if !job_futex_enabled() {
         tracing::info!("SysDependency futex: off (LARP_JOB_FUTEX=0)");
         return false;
