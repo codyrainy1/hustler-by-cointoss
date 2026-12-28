@@ -59,7 +59,7 @@ fn enabled() -> bool {
 }
 
 /// The DXBC container part named `name`.
-fn part<'a>(code: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
+pub(super) fn part<'a>(code: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
     let count = u32_at(code, 28)? as usize;
     for i in 0..count.min(64) {
         let at = u32_at(code, 32 + 4 * i)? as usize;
@@ -71,12 +71,12 @@ fn part<'a>(code: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
     None
 }
 
-fn u32_at(code: &[u8], at: usize) -> Option<u32> {
+pub(super) fn u32_at(code: &[u8], at: usize) -> Option<u32> {
     Some(u32::from_le_bytes(code.get(at..at + 4)?.try_into().ok()?))
 }
 
 /// The resource declarations of a shader's `PSV0` part: `[kind, space, register, register]` each, sorted.
-fn declared(code: &[u8]) -> Option<Vec<[u32; 4]>> {
+pub(super) fn declared(code: &[u8]) -> Option<Vec<[u32; 4]>> {
     let d = part(code, b"PSV0")?;
     let list = 4 + u32_at(d, 0)? as usize;
     let count = u32_at(d, list)? as usize;

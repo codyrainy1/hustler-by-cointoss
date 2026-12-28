@@ -111,7 +111,45 @@ pub struct Code(In);
 #[derive(Clone)]
 enum In {
     File { map: Arc<Map>, at: usize, len: usize },
-    Own(&'static [u8]),
+    Own { code: &'static [u8], stamp: u64 },
+}
+
+impl Code {
+    /// A fingerprint of a program of ours that runs in place of the pack's under the same hash: the kept
+    /// pipelines' names carry it, so a changed program is compiled anew instead of coming back from disk.
+    pub(super) fn stamp(&self) -> u64 {
+        match &self.0 {
+            In::Own { stamp, .. } => *stamp,
+            In::File { .. } => 0,
+        }
+    }
+}
+
+/// Fingerprint of one of our fixed programs, by where its bytes are (so hashed once for each program).
+fn own_stamp(code: &'static [u8]) -> u64 {
+    use std::sync::{Mutex, OnceLock};
+    static STAMPS: OnceLock<Mutex<Vec<(usize, u64)>>> = OnceLock::new();
+    let key = code.as_ptr() as usize;
+    let held = STAMPS.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(list) = held.lock() {
+        if let Some(&(_, stamp)) = list.iter().find(|&&(at, _)| at == key) {
+            return stamp;
+        }
+    }
+    let mut stamp: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in code {
+        stamp ^= byte as u64;
+        stamp = stamp.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    stamp |= 1;
+    if let Ok(mut list) = held.lock() {
+        list.push((key, stamp));
+    }
+    stamp
+}
+
+fn own(code: &'static [u8]) -> In {
+    In::Own { code, stamp: own_stamp(code) }
 }
 
 impl Deref for Code {
@@ -120,7 +158,7 @@ impl Deref for Code {
     fn deref(&self) -> &[u8] {
         match &self.0 {
             In::File { map, at, len } => &map.bytes()[*at..at + len],
-            In::Own(code) => code,
+            In::Own { code, .. } => code,
         }
     }
 }
@@ -193,7 +231,7 @@ impl Pack {
     pub fn program(&self, hash: u64, stage: Stage) -> Result<Program, String> {
         let Some(entry) = self.entry((hash, stage, USUAL)) else {
             let (code, bindings) = super::own::program(hash, stage).ok_or_else(|| format!("no finished {} program {hash:016x} in the pack", name(stage)))?;
-            return Ok(Program { code: Code(In::Own(code)), bindings: Arc::new(bindings) });
+            return Ok(Program { code: Code(own(code)), bindings: Arc::new(bindings) });
         };
         let bindings = entry.read.get_or_init(|| {
             let read = Bindings::read(&self.map.bytes()[entry.at..entry.at + entry.bindings])?;
@@ -202,10 +240,10 @@ impl Pack {
         });
         let bindings = bindings.clone().map_err(|e| format!("{} program {hash:016x}: {e}", name(stage)))?;
         let code = self.other(hash, stage).unwrap_or_else(|| {
-            let own = self.code(entry);
-            match super::steady::replace(hash, stage, &own) {
-                Some(steady) => Code(In::Own(steady)),
-                None => own,
+            let pack = self.code(entry);
+            match super::steady::replace(hash, stage, &pack) {
+                Some(code) => Code(own(code)),
+                None => pack,
             }
         });
         Ok(Program { code, bindings })

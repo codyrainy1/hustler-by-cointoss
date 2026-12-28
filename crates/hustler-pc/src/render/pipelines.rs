@@ -660,7 +660,14 @@ impl Shared {
                 .insert(sig_key, (bytes.clone(), signature.clone(), plan.clone()));
             (bytes, signature, plan)
         };
-        let name = compiled::name(compiled::name(NAMELESS, &key(of, quad)), &sig_bytes);
+        let mut name = compiled::name(compiled::name(NAMELESS, &key(of, quad)), &sig_bytes);
+        let own = programs.stamps();
+        if own != [0, 0] {
+            let mut bytes = [0u8; 16];
+            bytes[..8].copy_from_slice(&own[0].to_le_bytes());
+            bytes[8..].copy_from_slice(&own[1].to_le_bytes());
+            name = compiled::name(name, &bytes);
+        }
         let rectangles = if of.graphics.as_ref().is_some_and(|g| g.topology == TOPOLOGY_RECTANGLES) { Rectangles::GeometryStage } else { Rectangles::No };
         let lasting = stages.iter().all(|(_, b)| sampler_places::lasting(&b.static_samplers));
         if !lasting && !self.said.swap(true, Ordering::AcqRel) {
@@ -858,6 +865,17 @@ impl std::fmt::Display for Programs {
 }
 
 impl Programs {
+    /// Fingerprints of the programs of ours that run in place of the pack's: zero when both are the pack's own.
+    fn stamps(&self) -> [u64; 2] {
+        [
+            self.first.code.stamp(),
+            match &self.pixel {
+                Pixel::Of(p) => p.code.stamp(),
+                Pixel::None | Pixel::MaskAlone => 0,
+            },
+        ]
+    }
+
     fn of(pack: &Pack, p: &Pipeline, quad: bool) -> Result<Self, String> {
         let (stage, hash) = match (p.compute, p.mesh, p.vertex) {
             (Some(h), None, None) if p.pixel.is_none() => (Stage::Compute, h),
